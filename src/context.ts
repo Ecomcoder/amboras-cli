@@ -26,8 +26,8 @@ export interface Ctx {
   /** Set once this process has asked the API for the action list, so it never asks (or warns) twice. */
   syncAttempted?: boolean;
   /**
-   * Set when the action list in use could not be refreshed and was last checked 7 days ago or more
-   * (or is the bundled one): what it says about an action's mode is then not taken on trust.
+   * Set when the action list in use could not be refreshed and was last checked 7 days ago or more:
+   * what it says about an action's mode is then not taken on trust.
    */
   listUnverified?: boolean;
   /** Kinds of warning already printed by this process (see `warnOnce`). */

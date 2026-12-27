@@ -278,13 +278,18 @@ const block = (message: string): string => clean(message, { multiline: true }).r
 /** Runs the CLI. Returns the exit code; never calls process.exit, so tests can run it in-process. */
 export async function run(argv: string[], io: IO): Promise<number> {
   // Until the flags are parsed: was JSON asked for? (An error in the flags themselves is printed that way too.)
+  let quiet = false;
+  let update: { finish(): Promise<string | undefined> } | undefined;
   let json = argv.some((a, i) => /^--json(=(true|1|yes))?$/i.test(a) || /^(--output|-o)=json$/i.test(a) || ((a === '--output' || a === '-o') && argv[i + 1]?.toLowerCase() === 'json'));
   try {
     await (await import('./storage.js')).tightenDirs(io);
     if (argv[0] === '__complete') return await completeCommand(argv.slice(1), io);
+    // Only a terminal session pays for this import; it runs beside the command and never delays it.
+    if (io.stderrIsTTY && io.latestVersion) update = (await import('./update.js')).startUpdateCheck(io, await version(), argv);
     const parsed = parse(argv);
     const flags = await buildFlags(io, parsed.values, { lenient: parsed.help || (parsed.values.version === true && !parsed.command) });
     json = flags.json;
+    quiet = flags.quiet;
     return await dispatch({ io, flags }, parsed);
   } catch (e) {
     if (e instanceof CliError) {
@@ -299,6 +304,10 @@ export async function run(argv: string[], io: IO): Promise<number> {
     if (json) io.err(terminalJson({ error: { code: 'internal', message } }) + '\n');
     else io.err(`error: ${block(message)}\ncode: internal\n`);
     return EXIT.ACTION_FAILED;
+  } finally {
+    // After everything else, and never with --json or --quiet: with --json the error document is the last line of stderr.
+    const notice = await update?.finish();
+    if (notice && !json && !quiet) io.err(notice);
   }
 }
 
@@ -462,7 +471,7 @@ async function runAction(ctx: Ctx, action: Action, ops: ParamOp[]): Promise<numb
   const params = await buildParams(ctx, ops);
   // Anything whose mode is not exactly the string "read" is a write. The mode comes from the cached
   // list and no request is made to re-check it: the server enforces permissions, this is a convenience.
-  // A list that could not be refreshed for 7 days (or the bundled one) is not trusted to say "read": it asks too.
+  // A list that could not be refreshed for 7 days is not trusted to say "read": it asks too.
   const write = action.mode !== 'read';
   if ((write || ctx.listUnverified) && !ctx.flags.yes) {
     const why = write ? 'is a write action' : 'may have changed (the action list is out of date and could not be refreshed)';

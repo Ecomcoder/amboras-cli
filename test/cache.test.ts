@@ -130,10 +130,13 @@ describe('action list cache', () => {
     expect(r.stderr).toContain('amboras login');
     expect(r.stderr).toContain('amboras actions sync');
 
+    // Help does not need the network or a sign-in: it falls back to the list bundled with the release.
     const help = await box.cli('orders', '--help');
-    expect(help.code).toBe(2);
-    expect(help.stderr).toContain('No action list is cached yet. Run `amboras login`, then `amboras actions sync`.');
-    expect((await box.cli('--help')).stdout).toContain('None cached yet.');
+    expect(help.code).toBe(0);
+    expect(help.stdout).toContain('Usage: amboras orders');
+    expect((await box.cli('--help')).stdout).toContain('bundled list');
+    // …and that list never runs anything: the same command still fails on the network, without asking to confirm.
+    expect(r.stderr).not.toContain('--yes');
   });
 });
 
@@ -169,9 +172,18 @@ describe('action help cache', () => {
   });
 });
 
-describe('snapshot hook', () => {
-  it('returns undefined when no snapshot.json is bundled (none ships in v0)', async () => {
-    expect(readdirSync(new URL('..', import.meta.url))).not.toContain('snapshot.json');
-    expect(await loadSnapshot()).toBeUndefined();
+describe('bundled action list', () => {
+  it('ships with the package, passes the same validator as a server answer, and holds nothing but the public fields', async () => {
+    const raw = JSON.parse(readFileSync(new URL('../snapshot.json', import.meta.url), 'utf8')) as { store_id: unknown; count: number; actions: Record<string, unknown>[] };
+    expect(raw.store_id).toBeNull();
+    const list = await loadSnapshot();
+    expect(list?.snapshot).toBe(true);
+    expect(list!.actions.length).toBe(raw.count); // nothing malformed, nothing dropped
+    expect(list!.actions.length).toBeGreaterThan(500);
+    const allowed = new Set(['name', 'tool', 'mode', 'summary', 'available', 'reason']);
+    for (const a of raw.actions) for (const k of Object.keys(a)) expect(allowed.has(k), k).toBe(true);
+    // A public file: no ids, addresses, links or tokens.
+    const text = JSON.stringify(raw);
+    for (const re of [/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i, /[\w.+-]+@[\w-]+\.[a-z]{2,}/i, /https?:\/\//i, /eyJ[A-Za-z0-9_-]{10,}/]) expect(text).not.toMatch(re);
   });
 });

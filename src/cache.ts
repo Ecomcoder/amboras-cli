@@ -109,10 +109,10 @@ const helpPath = (ctx: Ctx, name: string): string =>
   join(hostDir(ctx), storeKey(ctx.flags.store), 'help', `${name.replace(/[^a-zA-Z0-9._-]+/g, '_')}.json`);
 
 /**
- * Build-time snapshot hook (cold-start baseline). A release build may place a `snapshot.json` at the
- * package root: the body of `GET /v1/actions` (`{ store_id, count, actions }`, optionally with
- * `etag`). When present it is used wherever no disk cache exists yet, so help and completion work
- * before the first sign-in. No snapshot ships today; this function is the whole contract.
+ * The action list bundled with each release (`snapshot.json` at the package root, written by
+ * `scripts/snapshot.mjs`): `{ store_id: null, count, actions }`. Help and completion use it when no
+ * disk cache exists yet, so both work straight after install, before the first sign-in. It is never
+ * used to run an action, and the first sign-in replaces it with the server's list.
  */
 export async function loadSnapshot(ctx?: Ctx): Promise<ActionList | undefined> {
   try {
@@ -189,8 +189,8 @@ export async function syncList(ctx: Ctx, cached?: ActionList): Promise<{ list: A
  * conditional request. Offline or an API error while revalidating: the stale cache plus one stderr
  * line. Nothing cached and nothing reachable: a clear error.
  *
- * A list that could not be refreshed for 7 days (`DISTRUST_AFTER_MS`), or the bundled one, is still
- * used to find the command, but `ctx.listUnverified` is set: running anything from it then asks first.
+ * A list that could not be refreshed for 7 days (`DISTRUST_AFTER_MS`) is still used to find the
+ * command, but `ctx.listUnverified` is set: running anything from it then asks first.
  */
 export async function ensureList(ctx: Ctx, opts: { force?: boolean; silent?: boolean } = {}): Promise<ActionList> {
   const cached = await readList(ctx);
@@ -207,12 +207,8 @@ export async function ensureList(ctx: Ctx, opts: { force?: boolean; silent?: boo
       return cached;
     }
     if (e.exitCode === EXIT.NETWORK) {
-      const snap = await loadSnapshot(ctx);
-      if (snap) {
-        ctx.listUnverified = true;
-        note(ctx, `warning: could not fetch the action list (${e.message}); using the list bundled with this version`);
-        return snap;
-      }
+      // The bundled list is for help and completion. It is not used to RUN anything: the call would
+      // need the same network, and "confirm this read" is the wrong thing to say to someone offline.
       throw new CliError(EXIT.NETWORK, e.code, `${e.message}, and no action list is cached yet`, {
         hints: ['When you are online, run `amboras login` and then `amboras actions sync`.'],
       });

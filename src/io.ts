@@ -19,6 +19,10 @@ export interface IO {
   err(text: string): void;
   stdoutIsTTY: boolean;
   stdinIsTTY: boolean;
+  /** Notices that nobody asked for (a newer version exists) are printed only when this is true. */
+  stderrIsTTY?: boolean;
+  /** The newest released version of this package, from the public npm registry. Absent: never checked. */
+  latestVersion?(signal: AbortSignal): Promise<string | undefined>;
   /** Reads all of stdin (for `--params-file -`). */
   readStdin(): Promise<string>;
   /** Prints `question` on stderr and reads one line from the terminal. */
@@ -77,6 +81,15 @@ export async function defaultIO(): Promise<IO> {
     err: (t) => void process.stderr.write(t),
     stdoutIsTTY: Boolean(process.stdout.isTTY),
     stdinIsTTY: Boolean(process.stdin.isTTY),
+    stderrIsTTY: Boolean(process.stderr.isTTY),
+    async latestVersion(signal) {
+      const { LATEST_URL } = await import('./update.js');
+      // A public document, no credentials, no redirects, and a ceiling of its own on top of the caller's abort.
+      const res = await fetch(LATEST_URL, { signal: AbortSignal.any([signal, AbortSignal.timeout(3_000)]), redirect: 'error', headers: { accept: 'application/json' } });
+      if (!res.ok) return undefined;
+      const body = (await res.json()) as { version?: unknown } | null;
+      return typeof body?.version === 'string' ? body.version : undefined;
+    },
     async readStdin() {
       const chunks: Buffer[] = [];
       for await (const c of process.stdin) chunks.push(c as Buffer);

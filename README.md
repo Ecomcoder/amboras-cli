@@ -245,10 +245,17 @@ The list is cached on disk, per API origin (scheme, host and port) and store, wi
   action works at once. A mistyped command gets a "Did you mean" and is never guessed. There are no
   prefix abbreviations.
 
-**Build-time snapshot (hook, unused in v0).** If a `snapshot.json` sits at the package root (the
-body of `GET /v1/actions`, optionally with `etag`), `loadSnapshot()` in `src/cache.ts` uses it
-wherever no disk cache exists yet, so help works before the first sign-in. A release job can write
-that file before `npm publish`; none ships today.
+**Bundled action list.** Each release ships `snapshot.json`, the action list at release time, so
+`--help` and tab completion work straight after install, before the first sign-in (help says
+"bundled list" while it is in use). It is never used to run an action: the first sign-in fetches the
+server's list, which replaces it. A maintainer refreshes it before tagging a release with
+`npm run build && node scripts/snapshot.mjs --store <store id>`.
+
+**New-version notice.** On a terminal, at most once a day, the CLI asks the public npm registry for
+the newest version and, when there is one, prints two lines on stderr after the command's output.
+The check runs beside the command and is dropped if the command finishes first, so it never adds a
+wait. Nothing about you or the command is sent. It is off when stderr is not a terminal, in CI, with
+`--json` or `--quiet`, and when `AMBORAS_NO_UPDATE_NOTIFIER=1` (or `NO_UPDATE_NOTIFIER=1`) is set.
 
 ## Shell completion
 
