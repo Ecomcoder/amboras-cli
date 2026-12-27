@@ -152,7 +152,7 @@ invalid `--output` is a usage error. Errors are not affected.
 | `--verbose` | Log each request and its status to stderr |
 | `-h`, `--help`, `-V`, `--version` | |
 
-Without `--json`, results are printed as indented JSON for now (there is no table view in v0).
+Without `--json`, results follow `--output`: a table on a terminal, JSON when piped (see Output).
 Data goes to stdout; messages, prompts and errors go to stderr.
 
 `--json` is honoured by: every store command and `run` (the action's `data`), `stores`,
