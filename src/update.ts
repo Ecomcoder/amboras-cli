@@ -77,7 +77,7 @@ export async function updateNotice(io: IO, current: string, succeeded: boolean):
       // write, is still not repeated until tomorrow. If this write fails, no check is started.
       state = { ...state, checked_at: io.now() };
       await writeJson(checkPath(io), state);
-      io.startUpdateCheck?.();
+      await io.startUpdateCheck?.(); // started before this returns: the process exits right after
     }
     if (!succeeded || recent(io, state.notified_at)) return undefined;
     const latest = (await readJson<{ latest?: unknown }>(latestPath(io)))?.latest;

@@ -22,10 +22,10 @@ export interface IO {
   /** Notices that nobody asked for (a newer version exists) are printed only when this is true. */
   stderrIsTTY?: boolean;
   /**
-   * Starts the daily version check as a detached process and returns at once (update.ts). Absent:
-   * no check is ever started.
+   * Starts the daily version check as a detached process (update.ts); resolved once the process is
+   * started, never waiting for what it does. Absent: no check is ever started.
    */
-  startUpdateCheck?(): void;
+  startUpdateCheck?(): void | Promise<void>;
   /** The newest released version of this package, from the public npm registry. Only the check's own process calls it. */
   latestVersion?(): Promise<string | undefined>;
   /** Reads all of stdin (for `--params-file -`). */
@@ -87,16 +87,7 @@ export async function defaultIO(): Promise<IO> {
     stdoutIsTTY: Boolean(process.stdout.isTTY),
     stdinIsTTY: Boolean(process.stdin.isTTY),
     stderrIsTTY: Boolean(process.stderr.isTTY),
-    startUpdateCheck() {
-      // Its own process, detached and unwatched: a slow, blocked or failing registry costs the
-      // command nothing, not even at exit.
-      void (async () => {
-        const [{ spawn }, { fileURLToPath }, { UPDATE_CHECK_COMMAND }] = await Promise.all([import('node:child_process'), import('node:url'), import('./update.js')]);
-        const child = spawn(process.execPath, [fileURLToPath(new URL('./cli.js', import.meta.url)), UPDATE_CHECK_COMMAND], { detached: true, stdio: 'ignore', windowsHide: true });
-        child.on('error', () => undefined);
-        child.unref();
-      })().catch(() => undefined);
-    },
+    startUpdateCheck: () => startUpdateCheck(),
     async latestVersion() {
       const { LATEST_URL } = await import('./update.js');
       // A public document: no credentials, no redirects, and a ceiling on the wait.
@@ -128,6 +119,34 @@ export async function defaultIO(): Promise<IO> {
 }
 
 type Spawn = typeof import('node:child_process').spawn;
+
+/**
+ * The daily version check, as its own process: detached and unwatched, so a slow, blocked or failing
+ * registry costs the command nothing, not even at exit. Resolved once the process is started (the
+ * caller exits right after). Never rejects.
+ */
+export async function startUpdateCheck(spawnImpl?: Spawn): Promise<void> {
+  try {
+    const [{ spawn }, { fileURLToPath }, { tmpdir }, { UPDATE_CHECK_COMMAND }] = await Promise.all([
+      import('node:child_process'),
+      import('node:url'),
+      import('node:os'),
+      import('./update.js'),
+    ]);
+    // cwd: the child must not hold the caller's directory open (it can outlive the command by seconds).
+    // The temp directory, because it exists on every machine (a home directory may not).
+    const child = (spawnImpl ?? spawn)(process.execPath, [fileURLToPath(new URL('./cli.js', import.meta.url)), UPDATE_CHECK_COMMAND], {
+      detached: true,
+      stdio: 'ignore',
+      windowsHide: true,
+      cwd: tmpdir(),
+    });
+    child.on('error', () => undefined);
+    child.unref();
+  } catch {
+    // no check today
+  }
+}
 
 /**
  * A tiny own opener (no dependency). Failure is silent: the URL is always printed as well.

@@ -248,9 +248,8 @@ The list is cached on disk, per API origin (scheme, host and port) and store, wi
 **Bundled action list.** Each release ships `snapshot.json`, the action list at release time, so
 `--help` and tab completion work straight after install, before the first sign-in (help says
 "bundled list" while it is in use). It is never used to run an action: the first sign-in fetches the
-server's list, which replaces it. A maintainer refreshes it for each release, after bumping the
-version, with `npm run build && node scripts/snapshot.mjs --store <store id>`; a test fails while
-the file was made for another version.
+server's list, which replaces it. A maintainer refreshes it with
+`npm run build && node scripts/snapshot.mjs --store <store id>`.
 
 **New-version notice.** On a terminal, at most once a day, the CLI starts a separate background
 process that asks the public npm registry for the newest version; the command itself never waits for
@@ -366,3 +365,14 @@ does not exist, so build before testing.
 ## License
 
 MIT
+
+## Releasing
+
+A merge to `main` is a release. When a merge changes what ships (the source, the bundled action
+list, the package files or this README), the Release workflow runs the tests, takes the next patch
+version after the last `v*.*.*` tag, tags the commit, and sends the package to npm with provenance
+through trusted publishing; there is no npm token. To start a new minor or major line, set `version`
+in `package.json` above the last tag in the same pull request. `package.json` is not written back:
+the tag is the record of what was released. The tag and the GitHub release are written when the
+version is sent to npm; while npm holds a version as staged, a maintainer approves it there before it
+can be installed.
