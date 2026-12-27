@@ -704,9 +704,18 @@ describe('README and workflows', () => {
       'uses: actions/setup-node',
       'run: |',
       'run: npm ci --ignore-scripts',
+      'uses: actions/download-artifact',
       'run: npm version "$VERSION" --no-git-tag-version --allow-same-version',
       'run: npm run build',
     ]);
+    // The one thing `publish` takes from another job is the action list, a data file `verify` wrote
+    // without a credential and ran the tests on. `publish` itself never reads the network for it.
+    expect(publish).toMatch(/actions\/download-artifact@[0-9a-f]{40} # v[\d.]+\n        with:\n          name: snapshot\n/);
+    expect(verify).toMatch(/node scripts\/snapshot\.mjs --public https:\/\/mcp\.amboras\.com --keep-on-failure\n/);
+    expect(verify.indexOf('scripts/snapshot.mjs')).toBeLessThan(verify.indexOf('- run: npm test'));
+    expect(verify.indexOf('- run: npm test')).toBeLessThan(verify.indexOf('actions/upload-artifact'));
+    expect(verify).toMatch(/name: snapshot\n          path: snapshot\.json\n/);
+    expect(verify).not.toMatch(/id-token|environment:/);
     expect(publish.match(/^        run: \|$/gm)).toHaveLength(2); // the npm pin above, and the publish step below
     expect(publish).toMatch(/npm view "@amboras-dev\/cli@\$VERSION" version[\s\S]*npm publish --provenance --access public --ignore-scripts\n          fi\n/);
     expect(publish).not.toMatch(/cache:|ref:|curl|wget|node |npx/);
