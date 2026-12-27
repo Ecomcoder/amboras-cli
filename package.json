@@ -3,6 +3,14 @@
   "version": "0.1.0",
   "description": "Command-line client for the Amboras Action API",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Ecomcoder/amboras-cli.git"
+  },
+  "homepage": "https://github.com/Ecomcoder/amboras-cli#readme",
+  "bugs": {
+    "url": "https://github.com/Ecomcoder/amboras-cli/issues"
+  },
   "type": "module",
   "bin": {
     "amboras": "dist/cli.js"
