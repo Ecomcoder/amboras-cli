@@ -248,8 +248,10 @@ The list is cached on disk, per API origin (scheme, host and port) and store, wi
 **Bundled action list.** Each release ships `snapshot.json`, the action list at release time, so
 `--help` and tab completion work straight after install, before the first sign-in (help says
 "bundled list" while it is in use). It is never used to run an action: the first sign-in fetches the
-server's list, which replaces it. A maintainer refreshes it with
-`npm run build && node scripts/snapshot.mjs --store <store id>`.
+server's list, which replaces it. A release reads it from the server's public action list
+(`node scripts/snapshot.mjs --public https://mcp.amboras.com`, no sign-in), checks every entry, runs
+the tests on it and ships that file; if the server cannot be read, the copy committed here ships
+instead. So the published `snapshot.json` can be newer than the one in this repository.
 
 **New-version notice.** On a terminal, at most once a day, the CLI starts a separate background
 process that asks the public npm registry for the newest version; the command itself never waits for
