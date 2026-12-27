@@ -29,9 +29,14 @@ export async function tightenDirs(io: IO): Promise<void> {
 export async function writeJson(path: string, value: unknown, mode = 0o644): Promise<void> {
   await privateDir(dirname(path));
   const tmp = `${path}.${process.pid}.${++tmpSeq}.tmp`;
-  await writeFile(tmp, JSON.stringify(value), { mode });
-  await chmod(tmp, mode).catch(() => {});
-  await rename(tmp, path);
+  try {
+    await writeFile(tmp, JSON.stringify(value), { mode });
+    await chmod(tmp, mode).catch(() => {});
+    await rename(tmp, path);
+  } catch (e) {
+    await rm(tmp, { force: true }).catch(() => {}); // a write that failed leaves nothing behind
+    throw e;
+  }
 }
 let tmpSeq = 0;
 

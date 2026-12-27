@@ -1,8 +1,8 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync, chmodSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import type { IO } from '../src/io.js';
+import { startUpdateCheck, type IO } from '../src/io.js';
 import { run } from '../src/main.js';
 import { isNewer, runUpdateCheck, updateNotice, updatesEnabled, UPDATE_CHECK_EVERY_MS } from '../src/update.js';
 
@@ -173,6 +173,38 @@ describe('the detached child', () => {
     expect(await run(['__update-check'], io({ latestVersion: async () => NEXT }))).toBe(0);
     expect(stdout + stderr).toBe('');
     expect(started).toBe(0); // the child never starts a check of its own
+  });
+});
+
+describe('starting the child', () => {
+  it('runs this program\'s own entry file, detached, with no streams, and does not wait for it', async () => {
+    const calls: { cmd: string; args: string[]; opts: Record<string, unknown> }[] = [];
+    let unref = 0;
+    const fake = ((cmd: string, args: string[], opts: Record<string, unknown>) => {
+      calls.push({ cmd, args, opts });
+      return { on: () => undefined, unref: () => void unref++ };
+    }) as unknown as Parameters<typeof startUpdateCheck>[0];
+    await startUpdateCheck(fake);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.cmd).toBe(process.execPath);
+    expect(calls[0]!.args[1]).toBe('__update-check');
+    expect(calls[0]!.args[0]).toMatch(/[\\/]cli\.[jt]s$/); // next to io: the real entry point once built
+    expect(calls[0]!.opts).toMatchObject({ detached: true, stdio: 'ignore', windowsHide: true });
+    expect(unref).toBe(1);
+  });
+
+  it('never throws when the process cannot be started', async () => {
+    await expect(
+      startUpdateCheck((() => {
+        throw new Error('EAGAIN');
+      }) as unknown as Parameters<typeof startUpdateCheck>[0]),
+    ).resolves.toBeUndefined();
+  });
+
+  it('a write that fails leaves no temp file behind', async () => {
+    mkdirSync(join(cache(), 'update-check.json'), { recursive: true });
+    for (let i = 0; i < 3; i++) await updateNotice(io(), CURRENT, true);
+    expect(readdirSync(cache()).filter((f) => f.endsWith('.tmp'))).toEqual([]);
   });
 });
 

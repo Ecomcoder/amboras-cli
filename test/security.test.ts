@@ -661,32 +661,42 @@ describe('README and workflows', () => {
     }
   });
 
-  it('the release workflow: least privilege, pinned npm, environment, main-ancestry and tag checks', () => {
+  it('the release workflow: least privilege, pinned npm, environment, and nothing but the compiler next to the credential', () => {
     const y = read('.github/workflows/release.yml');
     const [top, jobs] = y.split(/^jobs:$/m) as [string, string];
     expect(top).toMatch(/^permissions:\n  contents: read\n/m);
     expect(top).not.toContain('id-token');
-    expect(jobs).toMatch(/^  publish:\n(.*\n)*?    environment: npm\n/m);
-    expect(jobs).toMatch(/^    permissions:\n      contents: read\n      id-token: write/m);
+    // A merge to main is the release: no tag or pull-request trigger, and one release at a time.
+    expect(top).toMatch(/^on:\n  push:\n    branches: \[main\]\n/m);
+    expect(top).not.toMatch(/pull_request|tags:/);
+    expect(top).toMatch(/^concurrency:\n  group: release\n  cancel-in-progress: false$/m);
+    const job = (name: string): string => new RegExp(`^  ${name}:\\n((?:    .*\\n|\\n)*)`, 'm').exec(jobs)![1]!;
+    const [verify, tag, publish, notes] = ['verify', 'tag', 'publish', 'notes'].map(job) as [string, string, string, string];
+    // Only `publish` can get the publishing credential, and only `tag` and `notes` can write to the repository.
+    for (const other of [verify, tag, notes]) {
+      expect(other).not.toContain('id-token');
+      expect(other).not.toContain('environment:');
+    }
+    for (const other of [verify, publish]) expect(other).not.toContain('contents: write');
+    expect(publish).toMatch(/^    environment: npm$/m);
+    expect(publish).toMatch(/^    permissions:\n      contents: read\n      id-token: write/m);
     // Dependencies' code (install scripts, tests) never runs in the job that can get the publishing credential.
-    const [verify, publish] = jobs.split(/^  publish:$/m) as [string, string];
-    expect(verify).toMatch(/^  verify:$/m);
-    expect(verify).not.toContain('id-token');
-    expect(verify).not.toContain('environment:');
+    expect(verify).toMatch(/^    if: github\.ref == 'refs\/heads\/main'$/m);
     expect(verify).toContain('npm test');
-    expect(publish).toMatch(/^    needs: verify$/m);
-    expect(publish).not.toMatch(/npm (run )?test|vitest/);
+    expect(verify).toContain('node scripts/next-version.mjs');
+    expect(publish).toMatch(/^    needs: \[verify, tag\]$/m);
+    expect(publish).not.toMatch(/npm (run )?test|vitest|next-version/);
+    expect(tag + notes).not.toMatch(/actions\/checkout|npm /); // the jobs that can write run none of the repository's code
     expect(y.match(/^ +- run: npm ci.*$/gm)!.map((l) => l.trim())).toEqual(['- run: npm ci --ignore-scripts', '- run: npm ci --ignore-scripts']);
     expect(publish).toMatch(/npm stage publish .*--ignore-scripts/);
     expect(y).not.toMatch(/npm@latest|npm@\^|npm@~|npm@\d+\s*$/m);
     const pinned = /npm install -g npm@(\d+)\.(\d+)\.(\d+)$/m.exec(y)!;
     const [maj, min, pat] = pinned.slice(1).map(Number) as [number, number, number];
     expect(maj > 11 || (maj === 11 && (min > 5 || (min === 5 && pat >= 1)))).toBe(true);
-    expect(y).toContain('git merge-base --is-ancestor "$GITHUB_SHA" origin/main');
-    expect(y).toContain('test "v$version" = "$GITHUB_REF_NAME"');
-    // the checks come before anything is installed or published
-    expect(y.indexOf('merge-base --is-ancestor')).toBeLessThan(y.indexOf('npm ci'));
-    expect(y.indexOf('npm ci')).toBeLessThan(y.indexOf('npm stage publish'));
+    // Every action is pinned to a full commit SHA, and no job reads an untrusted value into a script.
+    for (const use of y.match(/uses: .*/g)!) expect(use).toMatch(/@[0-9a-f]{40} # v/);
+    expect(y).not.toMatch(/\$\{\{\s*github\.(event|head_ref)/);
+    expect(publish.indexOf('npm ci')).toBeLessThan(publish.indexOf('npm stage publish --'));
     expect(read('.github/workflows/ci.yml')).toMatch(/^permissions:\n  contents: read\n/m);
   });
 });

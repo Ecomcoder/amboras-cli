@@ -140,6 +140,20 @@ describe('action list cache', () => {
   });
 });
 
+describe('a command near a built-in name, before anything is cached', () => {
+  it('asks the server first: an area the bundled list does not know still runs, and a typo is still a typo', async () => {
+    // The server has gained an area since the release; its name is one letter from the built-in `stores`.
+    api.actions.push({ ...api.actions.find((a) => a.name === 'orders.orders.list')!, name: 'stors.things.list' });
+    const real = await box.cli('stors', 'things', 'list');
+    expect(real.stderr).not.toContain('unknown command');
+    expect(api.seen('/v1/actions/stors.things.list', 'POST')).toHaveLength(1);
+
+    const typo = await box.cli('storz', 'things', 'list');
+    expect(typo.code).toBe(2);
+    expect(typo.stderr).toContain('unknown command');
+  });
+});
+
 describe('action help cache', () => {
   it("fetches an action's help once and keys it with the list's ETag", async () => {
     await box.cli('actions', 'sync');
@@ -174,10 +188,8 @@ describe('action help cache', () => {
 
 describe('bundled action list', () => {
   it('ships with the package, passes the same validator as a server answer, and holds nothing but the public fields', async () => {
-    const raw = JSON.parse(readFileSync(new URL('../snapshot.json', import.meta.url), 'utf8')) as { cli_version: string; store_id: unknown; count: number; actions: Record<string, unknown>[] };
+    const raw = JSON.parse(readFileSync(new URL('../snapshot.json', import.meta.url), 'utf8')) as { store_id: unknown; count: number; actions: Record<string, unknown>[] };
     expect(raw.store_id).toBeNull();
-    // Made for this release: bump the version and this fails until `node scripts/snapshot.mjs` is run again.
-    expect(raw.cli_version).toBe((JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as { version: string }).version);
     const list = await loadSnapshot();
     expect(list?.snapshot).toBe(true);
     expect(list!.actions.length).toBe(raw.count); // nothing malformed, nothing dropped
