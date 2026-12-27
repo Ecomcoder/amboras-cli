@@ -40,7 +40,16 @@ const PARAM_FLAGS = `Parameters (later ones override earlier ones):
   -p, --param key=value   One parameter; the value is read as JSON when it parses, else as text
   --params '<json>'       A JSON object of parameters
   --params-file <path>    A JSON file of parameters ("-" reads stdin)
-  --<name> <value>        Shorthand for --param <name>=<value>`;
+  --<name> <value>        Shorthand for --param <name>=<value>, except names the CLI
+                          uses itself (listed in \`amboras --help\`)`;
+
+/**
+ * The CLI's own flags: after a store command, \`--<one of these>\` is never an action's parameter.
+ * (The option tables in main.ts are the source; a test keeps this list in step with them.)
+ */
+export const OWN_FLAGS: readonly string[] = ['json', 'output', 'fields', 'store', 'api-url', 'yes', 'no-color', 'quiet', 'verbose', 'timeout', 'help', 'version', 'param', 'params', 'params-file'];
+/** What the CLI's flag of that name does, for the line that tells it apart from the API's parameter. */
+const OWN_FLAG_DOES = table<string>({ fields: 'picks output columns' });
 
 export const CORE_HELP: Record<string, string> = table({
   login: `Usage: amboras login [--scope "<scope ...>"] [--no-browser]
@@ -222,12 +231,17 @@ const HEADINGS = table<string>({ not_available_to_ai_apps: 'Not available throug
 
 const title = (key: string): string => HEADINGS[key] ?? key.charAt(0).toUpperCase() + key.slice(1).replace(/_/g, ' ');
 
-/** `"title*:string"` → `title  string  (required)`. Anything else is printed as it came. */
-function paramLine(spec: unknown): string {
-  if (typeof spec !== 'string') return `  ${terminalJson(spec)}`;
+/**
+ * `"title*:string"` → `title  string  (required)`. Anything else is printed as it came. A parameter
+ * named like one of the CLI's own flags is shown the way it has to be passed, and noted in `clashes`.
+ */
+function paramLine(spec: unknown, clashes: string[]): string {
+  if (typeof spec !== 'string') return `  ${terminalJson(spec, undefined, true)}`;
   const m = /^([^:*]+)(\*)?:(.+)$/.exec(clean(spec));
   if (!m) return `  ${clean(spec)}`;
-  return `  ${m[1]}  ${m[3]}${m[2] ? '  (required)' : ''}`;
+  const own = OWN_FLAGS.includes(m[1]!);
+  if (own && !clashes.includes(m[1]!)) clashes.push(m[1]!);
+  return `  ${own ? `-p ${m[1]}=<value>` : m[1]}  ${m[3]}${m[2] ? '  (required)' : ''}`;
 }
 
 /**
@@ -244,18 +258,20 @@ export function actionHelp(action: Action | { name: string }, data: unknown): st
   lines.push('', `Usage: amboras ${cmd} [parameters]`);
   if (cmd !== long) lines.push(`       amboras ${long} [parameters]`);
   lines.push(`       amboras run ${a.name} [parameters]`);
+  const clashes: string[] = [];
   if (data && typeof data === 'object' && !Array.isArray(data)) {
     for (const [rawKey, value] of Object.entries(data as Record<string, unknown>)) {
       const key = clean(rawKey);
       lines.push('');
       if (typeof value === 'string') lines.push(`${title(key)}:`, ...clean(value, { multiline: true }).split('\n').map((l) => `  ${l}`));
       else if (Array.isArray(value) && value.every((v) => typeof v === 'string')) {
-        lines.push(`${title(key)}:`, ...value.map((v) => (key === 'query' || key === 'body' ? paramLine(v) : `  ${clean(v)}`)));
-      } else lines.push(`${title(key)}:`, ...terminalJson(value, 2).split('\n').map((l) => `  ${l}`));
+        lines.push(`${title(key)}:`, ...value.map((v) => (key === 'query' || key === 'body' ? paramLine(v, clashes) : `  ${clean(v)}`)));
+      } else lines.push(`${title(key)}:`, ...terminalJson(value, 2, true).split('\n').map((l) => `  ${l}`));
     }
   } else if (data !== undefined && data !== null) {
-    lines.push('', terminalJson(data, 2));
+    lines.push('', terminalJson(data, 2, true));
   }
+  if (clashes.length) lines.push('', ...clashes.map((n) => `\`--${n}\` ${OWN_FLAG_DOES[n] ?? "is the CLI's own flag"}; pass the API's own \`${n}\` with \`-p ${n}=…\`.`));
   lines.push('', PARAM_FLAGS);
   return lines.join('\n') + '\n';
 }

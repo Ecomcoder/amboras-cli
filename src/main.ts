@@ -10,7 +10,7 @@ import { children, commandFor, resolve, suggest } from './tree.js';
 
 type Options = NonNullable<ParseArgsConfig['options']>;
 
-const GLOBAL_OPTIONS: Options = {
+export const GLOBAL_OPTIONS: Options = {
   json: { type: 'boolean' },
   output: { type: 'string', short: 'o' },
   fields: { type: 'string' },
@@ -27,7 +27,7 @@ const GLOBAL_OPTIONS: Options = {
 /** Global flags that take a value: skipped (with their value) when looking for the command word. */
 const VALUE_GLOBALS = new Set(['--store', '--api-url', '--timeout', '--output', '-o', '--fields']);
 
-const PARAM_OPTIONS: Options = {
+export const PARAM_OPTIONS: Options = {
   param: { type: 'string', short: 'p', multiple: true },
   params: { type: 'string', multiple: true },
   'params-file': { type: 'string', multiple: true },
@@ -212,7 +212,11 @@ async function version(): Promise<string> {
   }
 }
 
-async function buildFlags(io: IO, v: Record<string, string | boolean>): Promise<GlobalFlags> {
+/**
+ * `lenient`: help or the version was asked for, which a bad --output value must not stop.
+ * `silent`: no warning may be printed (shell completion).
+ */
+async function buildFlags(io: IO, v: Record<string, string | boolean>, opts: { lenient?: boolean; silent?: boolean } = {}): Promise<GlobalFlags> {
   let apiUrl: string;
   try {
     apiUrl = normalizeApiUrl(typeof v['api-url'] === 'string' ? v['api-url'] : (io.env.AMBORAS_API_URL || DEFAULT_API_URL));
@@ -239,17 +243,18 @@ async function buildFlags(io: IO, v: Record<string, string | boolean>): Promise<
     throw usage(`${storeSource === 'flag' ? '--store' : 'AMBORAS_STORE'}: a store id is a UUID such as 0b9e6c1e-2f4a-4d7b-9a3c-5e8f7a6b1c2d`, ['`amboras stores` lists the stores of this connection.']);
   }
   // --json is --output json. Not asked for at all: a table for a person, JSON for a pipe.
-  const format = (raw: string, from: string): OutputFormat => {
-    const f = OUTPUT_FORMATS.find((o) => o === raw.toLowerCase());
-    if (!f) throw usage(`${from} expects table, json or yaml, got "${raw}"`);
-    return f;
-  };
-  let asked = typeof v.output === 'string' ? format(v.output, '--output') : undefined;
+  const format = (raw: string): OutputFormat | undefined => OUTPUT_FORMATS.find((o) => o === raw.toLowerCase());
+  let asked = typeof v.output === 'string' ? format(v.output) : undefined;
+  if (typeof v.output === 'string' && !asked && !opts.lenient) throw usage(`--output expects table, json or yaml, got "${v.output}"`);
   if (v.json === true) {
     if (asked !== undefined && asked !== 'json') throw usage(`--json and --output ${asked} cannot both be given`);
     asked = 'json';
   }
-  if (asked === undefined && v.json !== false && io.env.AMBORAS_OUTPUT) asked = format(io.env.AMBORAS_OUTPUT, 'AMBORAS_OUTPUT');
+  if (asked === undefined && v.json !== false && io.env.AMBORAS_OUTPUT) {
+    // A bad value in the environment is not this command's mistake: say so once and carry on with the default.
+    asked = format(io.env.AMBORAS_OUTPUT);
+    if (!asked && !opts.silent && v.quiet !== true) io.err(`warning: AMBORAS_OUTPUT expects table, json or yaml, got "${clean(io.env.AMBORAS_OUTPUT)}"; using the default\n`);
+  }
   const fields = typeof v.fields === 'string' ? v.fields.split(',').map((f) => f.trim()).filter(Boolean) : undefined;
   if (fields && !fields.length) throw usage('--fields expects a comma-separated list of field names, such as id,title,variants.sku');
   return {
@@ -278,7 +283,7 @@ export async function run(argv: string[], io: IO): Promise<number> {
     await (await import('./storage.js')).tightenDirs(io);
     if (argv[0] === '__complete') return await completeCommand(argv.slice(1), io);
     const parsed = parse(argv);
-    const flags = await buildFlags(io, parsed.values);
+    const flags = await buildFlags(io, parsed.values, { lenient: parsed.help || (parsed.values.version === true && !parsed.command) });
     json = flags.json;
     return await dispatch({ io, flags }, parsed);
   } catch (e) {
@@ -457,7 +462,7 @@ async function runAction(ctx: Ctx, action: Action, ops: ParamOp[]): Promise<numb
   const params = await buildParams(ctx, ops);
   // Anything whose mode is not exactly the string "read" is a write. The mode comes from the cached
   // list and no request is made to re-check it: the server enforces permissions, this is a convenience.
-  // A list that is out of date AND could not be refreshed is not trusted to say "read": it asks too.
+  // A list that could not be refreshed for 7 days (or the bundled one) is not trusted to say "read": it asks too.
   const write = action.mode !== 'read';
   if ((write || ctx.listUnverified) && !ctx.flags.yes) {
     const why = write ? 'is a write action' : 'may have changed (the action list is out of date and could not be refreshed)';
@@ -607,9 +612,9 @@ function storeRows(data: unknown): StoreRow[] | undefined {
 }
 
 /**
- * `amboras stores` for a person: a table, then at most two lines the CLI writes itself from the
- * structured fields. The server's free-text `note` is written for programs and is shown with
- * --json only.
+ * `amboras stores` for a person (a terminal, or `--output table`): a table, then at most two lines the CLI writes itself from the
+ * structured fields. The server's free-text `note` is written for programs and is shown in the
+ * JSON only.
  */
 function printStores(ctx: Ctx, data: unknown): void {
   const rows = storeRows(data);
@@ -662,7 +667,8 @@ async function storesCommand(ctx: Ctx, p: Parsed): Promise<number> {
   if (sub) throw usage(`unknown stores command "${sub}"`, ['See `amboras stores --help`.']);
   // The list of stores is a question about the connection, not about one store: no store_id.
   const data = await callAction(ctx, STORES_ACTION, {}, undefined);
-  if (ctx.flags.json) printJson(ctx, data);
+  // Like an action's result: the table for a person (a terminal, or --output table), the API's JSON for a pipe.
+  if (ctx.flags.output === 'json') printJson(ctx, data);
   else printStores(ctx, data);
   return EXIT.OK;
 }
@@ -696,7 +702,7 @@ async function actionsCommand(ctx: Ctx, p: Parsed): Promise<number> {
 /** Hidden: `amboras __complete <words…>` prints completion candidates. Disk only, never fails. */
 async function completeCommand(words: string[], io: IO): Promise<number> {
   try {
-    const flags = { ...(await buildFlags(io, {})), quiet: true }; // never a warning into the user's prompt
+    const flags = { ...(await buildFlags(io, {}, { silent: true })), quiet: true }; // never a warning into the user's prompt
     const { complete } = await import('./completion.js');
     const list = await readListForHelp({ io, flags });
     const found = complete(list?.actions ?? [], words.length ? words : ['']);

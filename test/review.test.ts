@@ -489,8 +489,23 @@ describe('an action list that is out of date and cannot be refreshed', () => {
     api.intercept = (q) => (q.path === '/v1/actions' ? { status: 503, body: { error: { code: 'unavailable', message: 'Try again shortly.' } } } : undefined);
   };
 
-  it('is not trusted to say "read": the action asks, or needs --yes, and says why', async () => {
-    box.clock += 3 * HOUR;
+  it('for 7 days a failed refresh is one warning line and reads run without --yes; writes still ask', async () => {
+    failRefresh();
+    for (const age of [3 * HOUR, 7 * 24 * HOUR - 4 * HOUR]) {
+      box.clock += age; // 3 h, then just under 7 days since the last successful check
+      const r = await box.cli('orders', 'list');
+      expect(r.code).toBe(0);
+      expect(r.stderr).toMatch(/^warning: could not refresh the action list \(Try again shortly\.\); using the copy cached .* ago\n$/);
+    }
+    expect(posts()).toBe(2);
+    const write = await box.cli('orders', 'cancel', '-p', 'id=o1');
+    expect(write.code).toBe(2);
+    expect(write.stderr).toContain('orders.orders.cancel is a write action and needs confirmation');
+    expect(posts()).toBe(2);
+  });
+
+  it('after 7 days it is not trusted to say "read": the action asks, or needs --yes, and says why', async () => {
+    box.clock += 7 * 24 * HOUR;
     failRefresh();
     const r = await box.cli('orders', 'list');
     expect(r.code).toBe(2);
@@ -533,6 +548,8 @@ describe('stores', () => {
   beforeEach(async () => {
     useToken();
     await box.cli('actions', 'sync');
+    box.stdoutIsTTY = true; // a person: the table
+    box.env.NO_COLOR = '1';
   });
 
   it('prints an aligned table, marks the default, truncates long names, and never the note', async () => {
@@ -570,6 +587,21 @@ describe('stores', () => {
     const r = await box.cli('stores', '--json');
     expect(r.stdout).toBe(JSON.stringify(data, null, 2) + '\n');
     expect(r.stderr).toBe('');
+  });
+
+  it('follows the output rule: the table on a terminal, the API answer as JSON when piped; --output decides', async () => {
+    const data = answer([{ store_id: A, name: 'One', status: 'locked' }]);
+    const json = JSON.stringify(data, null, 2) + '\n';
+    expect((await box.cli('stores')).stdout).toMatch(/^  NAME +STORE ID/);
+    expect((await box.cli('stores', '-o', 'json')).stdout).toBe(json);
+    box.stdoutIsTTY = false;
+    const piped = await box.cli('stores');
+    expect([piped.stdout, piped.stderr]).toEqual([json, '']);
+    expect((await box.cli('stores', '--output', 'json')).stdout).toBe(json);
+    const forced = await box.cli('stores', '--output', 'table');
+    expect(forced.stdout).toMatch(/^  NAME +STORE ID/);
+    expect(forced.stderr).toContain('1 store is locked');
+    expect(readFileSync(new URL('../README.md', import.meta.url), 'utf8')).toMatch(/`stores` is that table on a terminal and the API's answer as JSON when\s+piped/);
   });
 
   it('an answer of another shape is shown as it came, without the note', async () => {
@@ -701,7 +733,9 @@ describe('README', () => {
     expect(readme).not.toMatch(/A token is never printed, not even/);
     expect(readme).toMatch(/`logout` revokes\s+the tokens when the sign-in server advertises a revocation endpoint/);
     expect(readme).toMatch(/exits 1 without\s+saying "Signed out"/);
-    expect(readme).toContain('A stale action list is not trusted');
+    expect(readme).toContain('A long-stale action list is not trusted');
+    expect(readme).toContain('last checked 7 days ago or more');
+    expect(readme).not.toMatch(/past its hour|older than its hour/);
     expect(readme).toContain('amboras orders --help --all');
     expect(readme).toContain('This store is locked: reads work, changes will be refused.');
   });

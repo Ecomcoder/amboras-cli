@@ -106,8 +106,9 @@ describe('table rendering', () => {
 describe('yaml', () => {
   it('writes block style, and quotes every string that would read as something else', () => {
     expect(toYaml({ name: 'Blue mug', count: 2, ok: true, none: null, price: 29.5 })).toBe('name: Blue mug\ncount: 2\nok: true\nnone: null\nprice: 29.5\n');
-    const tricky = ['123', '1.5', '1e3', '-1', '0x1f', 'true', 'False', 'null', 'Null', '~', 'yes', 'No', 'on', 'off', 'y', 'n', '', ' lead', 'trail ', 'a: b', 'a #b', 'key:', '- item', '[x]', '{x}', '#c', '&a', '*a', '!t', '|', '>', "'q'", '"q"', '%d', '@h', '`c`', '2026-01-02', 'ünï', 'tab\there', 'esc\x1b[2J', 'nan', '.inf'];
+    const tricky = ['123', '1.5', '1e3', '-1', '0x1f', 'true', 'False', 'null', 'Null', '~', 'yes', 'No', 'on', 'off', 'y', 'n', '', ' lead', 'trail ', 'a: b', 'a #b', 'key:', '- item', '[x]', '{x}', '#c', '&a', '*a', '!t', '|', '>', "'q'", '"q"', '%d', '@h', '`c`', '2026-01-02', 'ünï', 'tab\there', 'nan', '.inf'];
     for (const s of tricky) expect(toYaml(s), JSON.stringify(s)).toBe(JSON.stringify(s).replace(/[\x7f-\x9f]/g, '') + '\n');
+    expect(toYaml('esc\x1b[2J')).toBe('"esc\\x1b[2J"\n'); // YAML's own escape
     for (const s of ['plain', 'Blue mug', 'a_b-c.d', 'x/y (z)', 'user@example.com', 'v1.2+build']) expect(toYaml(s)).toBe(s + '\n');
     expect(toYaml({ 'odd key: x': 1, '5x': 2, true: 3, 7: 4 })).toBe('"7": 4\n"odd key: x": 1\n"5x": 2\n"true": 3\n');
   });
@@ -121,7 +122,8 @@ describe('yaml', () => {
     expect(toYaml({ text: 'ends with newline\nyes\n' })).toBe('text: |\n  ends with newline\n  yes\n');
     expect(toYaml(['a\nb'])).toBe('- |-\n  a\n  b\n');
     // only quoting keeps these exact: leading space, trailing space, two trailing newlines, a control character
-    for (const s of [' a\nb', 'a \nb', 'a\nb\n\n', 'a\n\x07b', '\nb']) expect(toYaml({ t: s })).toBe(`t: ${JSON.stringify(s)}\n`);
+    for (const s of [' a\nb', 'a \nb', 'a\nb\n\n', '\nb']) expect(toYaml({ t: s })).toBe(`t: ${JSON.stringify(s)}\n`);
+    expect(toYaml({ t: 'a\n\x07b' })).toBe('t: "a\\n\\x07b"\n');
     expect(toYaml(null)).toBe('null\n');
     expect(toYaml([])).toBe('[]\n');
     expect(toYaml({})).toBe('{}\n');
@@ -168,17 +170,36 @@ describe('--output', () => {
     expect((await box.cli('orders', 'get', '-o', 'TABLE')).stdout).toBe('id     o1\ntotal  5\n');
   });
 
-  it('an invalid value is a usage error (exit 2), from the flag and from the environment', async () => {
+  it('an invalid --output is a usage error (exit 2); an invalid AMBORAS_OUTPUT is a warning and the default', async () => {
     for (const args of [['orders', 'list', '--output', 'xml'], ['orders', 'list', '-o', ''], ['orders', 'list', '--json', '--output', 'yaml'], ['orders', 'list', '--fields', ' , ']]) {
       const r = await box.cli(...args);
       expect(r.code, args.join(' ')).toBe(2);
       expect(r.stderr, args.join(' ')).toMatch(/code: usage|"code":"usage"/);
     }
-    box.env.AMBORAS_OUTPUT = 'csv';
-    const r = await box.cli('orders', 'list');
-    expect(r.code).toBe(2);
-    expect(r.stderr).toContain('AMBORAS_OUTPUT expects table, json or yaml');
     expect(api.seen(/^\/v1\/actions\/./, 'POST')).toHaveLength(0);
+    // help and the version are never stopped by it
+    for (const args of [['--help', '--output', 'xml'], ['orders', '--help', '-o', 'xml'], ['help', 'login', '--output=xml'], ['--version', '--output', 'xml']]) {
+      const r = await box.cli(...args);
+      expect([r.code, r.stderr], args.join(' ')).toEqual([0, '']);
+      expect(r.stdout.length, args.join(' ')).toBeGreaterThan(0);
+    }
+
+    box.env.AMBORAS_OUTPUT = 'csv\x1b[2J';
+    answer({ id: 'o1' });
+    const r = await box.cli('orders', 'get');
+    expect(r.code).toBe(0);
+    expect(r.stderr).toBe('warning: AMBORAS_OUTPUT expects table, json or yaml, got "csv"; using the default\n');
+    expect(JSON.parse(r.stdout)).toEqual({ id: 'o1' }); // the default for a pipe
+    box.stdoutIsTTY = true;
+    expect((await box.cli('orders', 'get', '--no-color')).stdout).toBe('id  o1\n'); // and for a terminal
+    expect((await box.cli('orders', 'get', '--quiet')).stderr).toBe('');
+    const help = await box.cli('--help');
+    expect(help.code).toBe(0);
+    expect(help.stdout).toContain('Usage:');
+    expect((await box.cli('--version')).code).toBe(0);
+    expect((await box.cli('orders', 'get', '-o', 'yaml')).stderr).toBe(''); // a flag decides: nothing to warn about
+    const tab = await box.cli('__complete', 'ord');
+    expect([tab.code, tab.stderr]).toEqual([0, '']);
   });
 
   it('--fields works for table, json and yaml, and is not sent as a parameter', async () => {

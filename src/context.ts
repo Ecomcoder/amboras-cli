@@ -26,7 +26,7 @@ export interface Ctx {
   /** Set once this process has asked the API for the action list, so it never asks (or warns) twice. */
   syncAttempted?: boolean;
   /**
-   * Set when the action list in use is older than its normal lifetime and could not be refreshed
+   * Set when the action list in use could not be refreshed and was last checked 7 days ago or more
    * (or is the bundled one): what it says about an action's mode is then not taken on trust.
    */
   listUnverified?: boolean;
@@ -84,6 +84,9 @@ const PREFERRED = ['id', 'name', 'title', 'handle', 'status', 'email', 'display_
 const MAX_TEXT = 60;
 const MAX_CELL = 40;
 const GAP = 2;
+/** A table stops here; the rest is counted in a footer line. */
+export const MAX_TABLE_ROWS = 10_000;
+const MAX_FALLBACK_COLUMNS = 4;
 const ISO_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})$/;
 const MARKUP = /[\r\n]|<[a-z!/][^>]*>/i;
 
@@ -139,10 +142,22 @@ export function chooseColumns(rows: Row[], width: number): string[] {
   return out;
 }
 
-const columnWidth = (rows: Row[], path: string): number => Math.min(MAX_CELL, Math.max(heading(path).length, ...rows.map((r) => cell(atPath(r, path)).length)));
+/** A loop, not `Math.max(...rows)`: a spread of a very long list overflows the stack. */
+function columnWidth(rows: Row[], path: string, max = MAX_CELL): number {
+  let w = heading(path).length;
+  for (const r of rows) w = Math.max(w, cell(atPath(r, path)).length);
+  return Math.min(max, w);
+}
 
-function tableLines(rows: Row[], columns: string[], width: number): string[] {
-  const widths = columns.map((c) => columnWidth(rows, c));
+/** When no column qualifies: the first few fields that hold a scalar in any row, long or not. */
+function fallbackColumns(rows: Row[]): string[] {
+  const names: string[] = [];
+  for (const r of rows) for (const [k, v] of Object.entries(r)) if (isScalar(v) && v !== '' && !names.includes(k)) names.push(k);
+  return [...PREFERRED.filter((k) => names.includes(k)), ...names.filter((k) => !PREFERRED.includes(k))].slice(0, MAX_FALLBACK_COLUMNS);
+}
+
+function tableLines(rows: Row[], columns: string[], width: number, max = MAX_CELL): string[] {
+  const widths = columns.map((c) => columnWidth(rows, c, max));
   const line = (cells: string[]): string => fit(cells.map((c, i) => fit(c, widths[i]!).padEnd(widths[i]!)).join(' '.repeat(GAP)).trimEnd(), width); // a row never wraps
   return [line(columns.map(heading)), ...rows.map((r) => line(columns.map((c) => cell(atPath(r, c)))))];
 }
@@ -172,12 +187,19 @@ export function renderTable(data: unknown, opts: { width?: number; fields?: stri
   if (list) {
     const what = list.name ? clean(list.name).replace(/_/g, ' ') : 'results';
     if (!list.rows.length) return { text: '', notes: [`No ${what} found.`] };
-    const columns = opts.fields ?? chooseColumns(list.rows, width);
+    const rows = list.rows.length > MAX_TABLE_ROWS ? list.rows.slice(0, MAX_TABLE_ROWS) : list.rows;
+    let columns = opts.fields ?? chooseColumns(rows, width);
+    let max = MAX_CELL;
+    if (!columns.length) {
+      // No short scalar column: show a few scalar ones anyway, cut to share the width.
+      columns = fallbackColumns(rows);
+      if (!columns.length) return { text: '', notes: [`${list.rows.length} ${what} returned; no simple columns to show. Use --output json, or --fields <path,...>.`] };
+      max = Math.max(1, Math.min(MAX_CELL, Math.floor((width - GAP * (columns.length - 1)) / columns.length)));
+    }
     const count = isRow(data) && typeof data.count === 'number' ? data.count : undefined;
-    return {
-      text: tableLines(list.rows, columns, width).join('\n') + '\n',
-      notes: count === undefined ? [] : [`${list.rows.length} of ${count} shown. --limit and --offset page; --output json shows every field.`],
-    };
+    const notes = count === undefined ? [] : [`${rows.length} of ${count} shown. --limit and --offset page; --output json shows every field.`];
+    if (rows.length < list.rows.length) notes.push(`${list.rows.length - rows.length} more rows were not shown (a table stops at ${MAX_TABLE_ROWS}). Use --output json to get them all.`);
+    return { text: tableLines(rows, columns, width, max).join('\n') + '\n', notes };
   }
   if (isRow(data)) {
     // `{ product: { … } }`: the one object inside is the result.
@@ -191,7 +213,7 @@ export function renderTable(data: unknown, opts: { width?: number; fields?: stri
       notes: nested ? [`${nested} nested ${nested === 1 ? 'field was' : 'fields were'} left out; --output json shows ${nested === 1 ? 'it' : 'them'}.`] : [],
     };
   }
-  return { text: (typeof data === 'string' ? clean(data, { multiline: true }) : terminalJson(data ?? null, 2)) + '\n', notes: [] };
+  return { text: (typeof data === 'string' ? clean(data, { multiline: true }) : terminalJson(data ?? null, 2, true)) + '\n', notes: [] };
 }
 
 /**
@@ -217,15 +239,42 @@ export function pickFields(data: unknown, fields: string[]): unknown {
 const YAML_PLAIN = /^[A-Za-z_][A-Za-z0-9_ ./()@+-]*$/;
 const YAML_WORD = /^(null|true|false|yes|no|on|off|y|n|nan|inf)$/i;
 
-/** A string as a YAML scalar: plain only when it cannot be read as anything else, else double-quoted (JSON escapes are YAML's). */
-function yamlString(s: string): string {
-  const plain = YAML_PLAIN.test(s) && !YAML_WORD.test(s) && !s.endsWith(' ') && !s.includes(': ') && !s.includes(' #') && !s.endsWith(':');
-  return plain ? s : terminalJson(s);
+// What YAML output carries as it is: letters, marks, numbers, punctuation, symbols and spaces.
+// Everything else is escaped: controls (NEL too), format characters (bidi, zero-width, BOM, tags),
+// the line and paragraph separators (a YAML parser may end the line there), lone surrogates and
+// unassigned code points.
+const YAML_TEXT = String.raw`\p{L}\p{M}\p{N}\p{P}\p{S}\p{Zs}`;
+const YAML_PRINTABLE = new RegExp(`^[${YAML_TEXT}]$`, 'u');
+/** Not for a literal block: anything but a tab, a line feed or printable text of the BMP. */
+const YAML_NOT_BLOCK = new RegExp(`[^\\t\\n${YAML_TEXT}]|[\\u{10000}-\\u{10ffff}]`, 'u');
+
+/**
+ * A double-quoted YAML scalar, with YAML's own escapes: \\xXX, \\uXXXX and, above U+FFFF, \\UXXXXXXXX
+ * (YAML has no surrogate-pair escape; JSON's would read back as two broken characters).
+ */
+function yamlQuoted(s: string): string {
+  let out = '"';
+  for (const ch of s) {
+    const code = ch.codePointAt(0)!;
+    const hex = (digits: number): string => code.toString(16).padStart(digits, '0');
+    if (ch === '"' || ch === '\\') out += '\\' + ch;
+    else if (ch === '\n') out += '\\n';
+    else if (ch === '\t') out += '\\t';
+    else if (YAML_PRINTABLE.test(ch)) out += ch;
+    else out += code <= 0xff ? '\\x' + hex(2) : code <= 0xffff ? '\\u' + hex(4) : '\\U' + hex(8);
+  }
+  return out + '"';
 }
 
-/** The lines of a multi-line string as a literal block, or undefined when only quoting keeps it exact. */
+/** A string (a value or a key) as a YAML scalar: plain only when it cannot be read as anything else, else double-quoted. */
+function yamlString(s: string): string {
+  const plain = YAML_PLAIN.test(s) && !YAML_WORD.test(s) && !s.endsWith(' ') && !s.includes(': ') && !s.includes(' #') && !s.endsWith(':');
+  return plain ? s : yamlQuoted(s);
+}
+
+/** The lines of a multi-line string as a literal block, or undefined when only quoting keeps it exact and visible. */
 function yamlBlock(s: string, pad: string): string[] | undefined {
-  if (!s.includes('\n') || /[^\n\x20-\x7e\u00a0-\ud7ff\ue000-\ufffd]/u.test(s) || /^[ \n]/.test(s) || / (\n|$)/.test(s) || s.endsWith('\n\n')) return undefined;
+  if (!s.includes('\n') || YAML_NOT_BLOCK.test(s) || /^[ \t\n]/.test(s) || /[ \t](\n|$)/.test(s) || s.endsWith('\n\n')) return undefined;
   const keep = s.endsWith('\n');
   const body = (keep ? s.slice(0, -1) : s).split('\n');
   return [keep ? '|' : '|-', ...body.map((l) => (l ? pad + l : ''))];

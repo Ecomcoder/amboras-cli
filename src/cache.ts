@@ -29,6 +29,11 @@ export interface ActionList {
 }
 
 export const REVALIDATE_AFTER_MS = 60 * 60_000;
+/**
+ * A cached list that could not be refreshed is still believed about an action's mode for this long.
+ * The server enforces everything; asking before a read is a courtesy, not a control.
+ */
+export const DISTRUST_AFTER_MS = 7 * 24 * 60 * 60_000;
 
 /** `area.resource.verb`: exactly three segments of `[a-z0-9_]`. Nothing else is ever a command. */
 const ACTION_NAME = /^[a-z0-9_]+(\.[a-z0-9_]+){2}$/;
@@ -184,8 +189,8 @@ export async function syncList(ctx: Ctx, cached?: ActionList): Promise<{ list: A
  * conditional request. Offline or an API error while revalidating: the stale cache plus one stderr
  * line. Nothing cached and nothing reachable: a clear error.
  *
- * A list that is past its lifetime and could not be refreshed (or the bundled one) is still used to
- * find the command, but `ctx.listUnverified` is set: running anything from it then asks first.
+ * A list that could not be refreshed for 7 days (`DISTRUST_AFTER_MS`), or the bundled one, is still
+ * used to find the command, but `ctx.listUnverified` is set: running anything from it then asks first.
  */
 export async function ensureList(ctx: Ctx, opts: { force?: boolean; silent?: boolean } = {}): Promise<ActionList> {
   const cached = await readList(ctx);
@@ -197,7 +202,7 @@ export async function ensureList(ctx: Ctx, opts: { force?: boolean; silent?: boo
     if (cached) {
       // (Not for a refused sign-in: the action call carries the same token and is refused the same way,
       // and "sign in again" is the error to show, not "confirm".)
-      if (e.exitCode !== EXIT.AUTH && ctx.io.now() - cached.checked_at >= REVALIDATE_AFTER_MS) ctx.listUnverified = true;
+      if (e.exitCode !== EXIT.AUTH && ctx.io.now() - cached.checked_at >= DISTRUST_AFTER_MS) ctx.listUnverified = true;
       if (!opts.silent) note(ctx, `warning: could not refresh the action list (${e.message}); using the copy cached ${age(ctx.io.now() - cached.fetched_at)} ago`);
       return cached;
     }

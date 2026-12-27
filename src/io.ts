@@ -56,13 +56,17 @@ export function clean(text: unknown, opts: { multiline?: boolean } = {}): string
 /**
  * JSON for a person's terminal. JSON.stringify already escapes C0 (so ESC can never start a
  * sequence), but writes DEL, C1 (0x80-0x9f, which some terminals act on) and the invisible and
- * reordering Unicode characters as they are: those are written as \\u escapes here. The document still parses to the same value. `--json` output does
- * not come through here: it stays byte-exact.
+ * reordering Unicode characters as they are: those are written as \\u escapes here. The document
+ * still parses to the same value: a character outside the BMP (the tag characters) becomes its
+ * surrogate pair, as JSON writes it. `--json` output does not come through here: it stays byte-exact.
+ *
+ * `display`: the text is only ever read by a person (a terminal, help text), never parsed. Such a
+ * character is then one visible code point escape, `\\u{e0041}`, instead of two surrogate halves.
  */
-export function terminalJson(value: unknown, indent?: number): string {
+export function terminalJson(value: unknown, indent?: number, display = false): string {
   const unit = (code: number): string => '\\u' + code.toString(16).padStart(4, '0');
-  // One escape per UTF-16 unit, so a character outside the BMP becomes its surrogate pair, as JSON writes it.
-  return (JSON.stringify(value, null, indent) ?? 'null').replace(JSON_UNESCAPED, (c) => Array.from({ length: c.length }, (_, i) => unit(c.charCodeAt(i))).join(''));
+  const escape = (c: string): string => (display && c.length > 1 ? `\\u{${c.codePointAt(0)!.toString(16)}}` : Array.from({ length: c.length }, (_, i) => unit(c.charCodeAt(i))).join(''));
+  return (JSON.stringify(value, null, indent) ?? 'null').replace(JSON_UNESCAPED, escape);
 }
 
 export async function defaultIO(): Promise<IO> {

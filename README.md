@@ -73,7 +73,8 @@ Default store set to Old shop (7c1d2e3f-4a5b-4c6d-8e9f-0a1b2c3d4e5f).
 This store is locked: reads work, changes will be refused.
 ```
 
-With `--json`, `stores` prints the API's answer unchanged.
+Like an action's result, `stores` is that table on a terminal and the API's answer as JSON when
+piped or with `--output json` / `--json`; `--output table` forces the table.
 
 ### Parameters
 
@@ -130,8 +131,10 @@ limit: 1
   only those fields, and the envelope keeps its paging fields.
 
 `--output` and `--fields` are the CLI's own flags: to send an action a parameter with one of those
-names, use `-p fields=…`. `describe`, `actions`, `stores` and `whoami` keep their own output and
-honour `--output json` as they honour `--json`. Errors are not affected.
+names, use `-p fields=…` (the action's help shows it that way). `describe`, `actions` and `whoami`
+keep their own output and honour `--output json` as they honour `--json`; `stores` follows the same
+rule as an action. An invalid `AMBORAS_OUTPUT` is a one-line warning and the default is used; an
+invalid `--output` is a usage error. Errors are not affected.
 
 ### Global flags
 
@@ -164,8 +167,9 @@ text with or without it.
 An action whose mode is anything but exactly `read` asks `Run <name> in <store>? [y/N]` on a
 terminal. Pass `--yes` to skip the question. When stdin is not a terminal and `--yes` is absent, the
 CLI refuses (exit 2) instead of guessing. `--yes=false` (or `0`, `no`) is "do ask". Read actions do
-not ask, with one exception: when the cached action list is older than its hour and could not be
-refreshed, every action asks (or needs `--yes`), because the list is no longer trusted to say "read".
+not ask, with one exception: when the action list could not be refreshed and the cached copy was
+last checked 7 days ago or more, every action asks (or needs `--yes`), because the list is no longer
+trusted to say "read". Before that, a failed refresh is one warning line on stderr and reads run.
 The mode comes from the cached action list and no extra request is made to re-check it before
 running: the server enforces permissions, the question is a convenience.
 
@@ -319,9 +323,10 @@ is opened with the system opener (`open`, `xdg-open`, `rundll32`).
   a failure is reported in one line), then removes both copies, the client registration, the default
   store and the cache. If a copy cannot be removed it says where it still is and exits 1 without
   saying "Signed out".
-- **A stale action list is not trusted.** When the list could not be refreshed and the cached copy
-  is past its hour, every action asks before it runs (or needs `--yes`), whatever mode the cache
-  gives it.
+- **A long-stale action list is not trusted.** When the list could not be refreshed and the cached
+  copy was last checked 7 days ago or more, every action asks before it runs (or needs `--yes`),
+  whatever mode the cache gives it. Until then a failed refresh is a one-line warning: the server
+  enforces permissions on every call, the question is a courtesy.
 - **Flags mean what they say.** A boolean flag given a value accepts only `true`, `false`, `1`,
   `0`, `yes`, `no` and honours it; anything else is a usage error.
 - **Server text is sanitised.** Action names must be `area.resource.verb` in `[a-z0-9_]`; anything
