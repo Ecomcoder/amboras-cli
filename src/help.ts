@@ -1,7 +1,15 @@
 import type { Action, ActionList } from './cache.js';
+import { clean, terminalJson } from './io.js';
 import { children, commandFor } from './tree.js';
 
-export const CORE_COMMANDS: Record<string, string> = {
+/**
+ * A lookup table with no prototype. These tables are indexed with words the user typed (and
+ * `x in table` is asked of them), so `constructor` or `__proto__` must find nothing, not
+ * something inherited from Object.prototype.
+ */
+export const table = <T>(entries: Record<string, T>): Record<string, T> => Object.assign(Object.create(null) as Record<string, T>, entries);
+
+export const CORE_COMMANDS: Record<string, string> = table({
   login: 'Sign in through the browser',
   logout: 'Sign out and forget the stored sign-in',
   whoami: 'Show the API host, sign-in state and default store',
@@ -11,7 +19,7 @@ export const CORE_COMMANDS: Record<string, string> = {
   run: 'Run an action by its full name',
   completion: 'Print a shell completion script (bash, zsh, fish)',
   help: 'Show help for a command',
-};
+});
 
 const GLOBAL_FLAGS = `Global flags:
   --json             Machine output: only the JSON result on stdout
@@ -31,7 +39,7 @@ const PARAM_FLAGS = `Parameters (later ones override earlier ones):
   --params-file <path>    A JSON file of parameters ("-" reads stdin)
   --<name> <value>        Shorthand for --param <name>=<value>`;
 
-export const CORE_HELP: Record<string, string> = {
+export const CORE_HELP: Record<string, string> = table({
   login: `Usage: amboras login [--scope "<scope ...>"] [--no-browser]
 
 Sign in through the browser. The CLI opens the sign-in page, waits on a local
@@ -87,7 +95,7 @@ from the cached action list, without calling the API.
   help: `Usage: amboras help [command ...]
 
 Show help for a command. The same as: amboras <command> --help`,
-};
+});
 
 function columns(words: string[], indent = '  ', width = 78): string {
   const lines: string[] = [];
@@ -135,7 +143,8 @@ Examples:
 `;
 }
 
-const flag = (a: Action): string => (a.available ? '' : `  (unavailable${a.reason ? `: ${a.reason}` : ''})`);
+/** Marks an action the connection cannot use. Server text: one line, no control characters. */
+export const flag = (a: Action): string => (a.available ? '' : `  (unavailable${a.reason ? `: ${clean(a.reason)}` : ''})`);
 
 /** Help for `amboras <area>` or `amboras <area> <resource>`: what is below it. */
 export function groupHelp(actions: Action[], prefix: string[]): string {
@@ -150,7 +159,7 @@ export function groupHelp(actions: Action[], prefix: string[]): string {
     lines.push(`Usage: ${cmd} <verb> [parameters]`, '', 'Verbs:');
     for (const k of leaves) {
       const a = byName.get([...prefix, k].join('.'))!;
-      lines.push(`  ${k.padEnd(pad)}  ${a.mode.padEnd(5)}  ${a.summary}${flag(a)}`);
+      lines.push(`  ${k.padEnd(pad)}  ${clean(a.mode).padEnd(5)}  ${clean(a.summary)}${flag(a)}`);
     }
   }
   if (groups.length) {
@@ -171,9 +180,9 @@ const title = (key: string): string => key.charAt(0).toUpperCase() + key.slice(1
 
 /** `"title*:string"` → `title  string  (required)`. Anything else is printed as it came. */
 function paramLine(spec: unknown): string {
-  if (typeof spec !== 'string') return `  ${JSON.stringify(spec)}`;
-  const m = /^([^:*]+)(\*)?:(.+)$/.exec(spec);
-  if (!m) return `  ${spec}`;
+  if (typeof spec !== 'string') return `  ${terminalJson(spec)}`;
+  const m = /^([^:*]+)(\*)?:(.+)$/.exec(clean(spec));
+  if (!m) return `  ${clean(spec)}`;
   return `  ${m[1]}  ${m[3]}${m[2] ? '  (required)' : ''}`;
 }
 
@@ -185,22 +194,23 @@ export function actionHelp(action: Action | { name: string }, data: unknown): st
   const a = action as Partial<Action> & { name: string };
   const cmd = commandFor(a.name);
   const long = a.name.split('.').join(' ');
-  const lines = [`${a.name}${a.mode ? `  [${a.mode}]` : ''}`];
-  if (a.summary) lines.push(a.summary);
-  if (a.available === false) lines.push(`Unavailable${a.reason ? `: ${a.reason}` : ''}`);
+  const lines = [`${a.name}${a.mode ? `  [${clean(a.mode)}]` : ''}`];
+  if (a.summary) lines.push(clean(a.summary));
+  if (a.available === false) lines.push(`Unavailable${a.reason ? `: ${clean(a.reason)}` : ''}`);
   lines.push('', `Usage: amboras ${cmd} [parameters]`);
   if (cmd !== long) lines.push(`       amboras ${long} [parameters]`);
   lines.push(`       amboras run ${a.name} [parameters]`);
   if (data && typeof data === 'object' && !Array.isArray(data)) {
-    for (const [key, value] of Object.entries(data as Record<string, unknown>)) {
+    for (const [rawKey, value] of Object.entries(data as Record<string, unknown>)) {
+      const key = clean(rawKey);
       lines.push('');
-      if (typeof value === 'string') lines.push(`${title(key)}:`, ...value.split('\n').map((l) => `  ${l}`));
+      if (typeof value === 'string') lines.push(`${title(key)}:`, ...clean(value, { multiline: true }).split('\n').map((l) => `  ${l}`));
       else if (Array.isArray(value) && value.every((v) => typeof v === 'string')) {
-        lines.push(`${title(key)}:`, ...value.map((v) => (key === 'query' || key === 'body' ? paramLine(v) : `  ${v}`)));
-      } else lines.push(`${title(key)}:`, ...JSON.stringify(value, null, 2).split('\n').map((l) => `  ${l}`));
+        lines.push(`${title(key)}:`, ...value.map((v) => (key === 'query' || key === 'body' ? paramLine(v) : `  ${clean(v)}`)));
+      } else lines.push(`${title(key)}:`, ...terminalJson(value, 2).split('\n').map((l) => `  ${l}`));
     }
   } else if (data !== undefined && data !== null) {
-    lines.push('', JSON.stringify(data, null, 2));
+    lines.push('', terminalJson(data, 2));
   }
   lines.push('', PARAM_FLAGS);
   return lines.join('\n') + '\n';

@@ -49,7 +49,7 @@ describe('nested commands', () => {
   });
 
   it('`stores` runs store.connected_stores.list', async () => {
-    const r = await box.cli('stores', '--json', '--store', 'ignored-for-this-call');
+    const r = await box.cli('stores', '--json', '--store', '00000000-0000-4000-8000-000000000001');
     expect(r.code).toBe(0);
     expect(lastPost().path).toBe('/v1/actions/store.connected_stores.list');
     expect(lastPost().json).toEqual({ params: {} });
@@ -140,9 +140,9 @@ describe('parameters', () => {
   });
 
   it('unknown --name value flags after a store command are parameters; global flags are not', async () => {
-    const r = await box.cli('products', 'list', '--limit', '5', '--status=draft', '--featured', '--json', '--store', 'st_1');
+    const r = await box.cli('products', 'list', '--limit', '5', '--status=draft', '--featured', '--json', '--store', '00000000-0000-4000-8000-000000000002');
     expect(r.code).toBe(0);
-    expect(lastPost().json).toEqual({ params: { limit: 5, status: 'draft', featured: true }, store_id: 'st_1' });
+    expect(lastPost().json).toEqual({ params: { limit: 5, status: 'draft', featured: true }, store_id: '00000000-0000-4000-8000-000000000002' });
     expect(() => JSON.parse(r.stdout)).not.toThrow();
   });
 
@@ -170,14 +170,14 @@ describe('parameters', () => {
   });
 
   it('sends the store from --store, AMBORAS_STORE or `stores use`, in that order', async () => {
-    await box.cli('stores', 'use', 'saved-store');
+    await box.cli('stores', 'use', '00000000-0000-4000-8000-00000000000a');
     await box.cli('orders', 'list');
-    expect(lastPost().json.store_id).toBe('saved-store');
-    box.env.AMBORAS_STORE = 'env-store';
+    expect(lastPost().json.store_id).toBe('00000000-0000-4000-8000-00000000000a');
+    box.env.AMBORAS_STORE = '00000000-0000-4000-8000-00000000000b';
     await box.cli('orders', 'list');
-    expect(lastPost().json.store_id).toBe('env-store');
-    await box.cli('orders', 'list', '--store', 'flag-store');
-    expect(lastPost().json.store_id).toBe('flag-store');
+    expect(lastPost().json.store_id).toBe('00000000-0000-4000-8000-00000000000b');
+    await box.cli('orders', 'list', '--store', '00000000-0000-4000-8000-00000000000c');
+    expect(lastPost().json.store_id).toBe('00000000-0000-4000-8000-00000000000c');
     delete box.env.AMBORAS_STORE;
     await box.cli('stores', 'unset');
     await box.cli('orders', 'list');
@@ -191,9 +191,9 @@ describe('write confirmation', () => {
   it('asks on a terminal and runs on "y"', async () => {
     box.stdinIsTTY = true;
     box.answers = ['y'];
-    const r = await box.cli(...create, '--store', 'st_9');
+    const r = await box.cli(...create, '--store', '00000000-0000-4000-8000-000000000009');
     expect(r.code).toBe(0);
-    expect(box.prompts).toEqual(['Run products.products.create in st_9? [y/N] ']);
+    expect(box.prompts).toEqual(['Run products.products.create in 00000000-0000-4000-8000-000000000009? [y/N] ']);
     expect(posts()).toHaveLength(1);
   });
 
@@ -317,7 +317,7 @@ describe('--json', () => {
     expect(JSON.parse(r.stdout)).toEqual({ ran: 'orders.orders.list', params: { limit: 3 }, store_id: null });
     expect(r.stderr).toContain('> POST'); // verbose goes to stderr, never stdout
 
-    for (const args of [['actions', '--tool', 'orders_read'], ['actions', 'sync'], ['whoami'], ['stores'], ['describe', 'orders.orders.list'], ['orders', 'orders', '--help'], ['stores', 'use', 'x'], ['logout']]) {
+    for (const args of [['actions', '--tool', 'orders_read'], ['actions', 'sync'], ['whoami'], ['stores'], ['describe', 'orders.orders.list'], ['orders', 'orders', '--help'], ['stores', 'use', '00000000-0000-4000-8000-00000000000a'], ['logout']]) {
       const out = await box.cli(...args, '--json');
       expect(out.code, args.join(' ')).toBe(0);
       expect(() => JSON.parse(out.stdout), args.join(' ')).not.toThrow();
@@ -341,12 +341,12 @@ describe('--json', () => {
 });
 
 describe('completion', () => {
-  it('the scripts carry the built-in commands and the area names from the cache', async () => {
+  it('the scripts are static: they ask `amboras __complete` and carry no word from the action list', async () => {
     for (const shell of ['bash', 'zsh', 'fish']) {
       const r = await box.cli('completion', shell);
       expect(r.code).toBe(0);
-      for (const word of ['login', 'actions', 'orders', 'products', 'checkout', 'store']) expect(r.stdout, `${shell}: ${word}`).toMatch(new RegExp(`[ "(]${word}[ ")]`));
       expect(r.stdout).toContain('amboras __complete');
+      for (const word of ['orders', 'products', 'checkout', 'design', 'cancel']) expect(r.stdout, `${shell}: ${word}`).not.toContain(word);
     }
   });
 

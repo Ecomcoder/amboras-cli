@@ -110,7 +110,9 @@ export class FakeApi {
       const q = r.query;
       const client = this.clients.get(q.get('client_id') ?? '');
       const redirect = q.get('redirect_uri') ?? '';
-      if (!client || !client.redirect_uris.includes(redirect)) return { status: 400, body: { error: 'invalid_request', why: 'client or redirect_uri' } };
+      // RFC 8252 §7.3: a loopback redirect matches whatever its port
+      const portless = (u: string): string => u.replace(/^(http:\/\/127\.0\.0\.1):\d+/, '$1');
+      if (!client || !client.redirect_uris.map(portless).includes(portless(redirect))) return { status: 400, body: { error: 'invalid_request', why: 'client or redirect_uri' } };
       if (q.get('response_type') !== 'code' || q.get('code_challenge_method') !== 'S256' || !q.get('code_challenge') || !q.get('state')) {
         return { status: 400, body: { error: 'invalid_request', why: 'pkce/state' } };
       }

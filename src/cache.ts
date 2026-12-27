@@ -2,7 +2,7 @@ import { readdir, readFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { CliError, EXIT } from './errors.js';
-import { note, type Ctx } from './context.js';
+import { warnOnce, note, type Ctx } from './context.js';
 import { cacheDir, hostKey, storeKey } from './paths.js';
 import { readJson, writeJson } from './storage.js';
 
@@ -30,6 +30,74 @@ export interface ActionList {
 
 export const REVALIDATE_AFTER_MS = 60 * 60_000;
 
+/** `area.resource.verb`: exactly three segments of `[a-z0-9_]`. Nothing else is ever a command. */
+const ACTION_NAME = /^[a-z0-9_]+(\.[a-z0-9_]+){2}$/;
+const TOOL_NAME = /^[a-z0-9_]+$/;
+
+export const isActionName = (name: unknown): name is string => typeof name === 'string' && ACTION_NAME.test(name);
+
+interface Checked {
+  actions: Action[];
+  /** Entries whose name or tool is a string that breaks the naming rule. */
+  invalidNames: number;
+  /** Entries that are not an action at all: not an object, a field missing or of the wrong type. */
+  malformed: number;
+}
+
+/**
+ * THE validator of an action list, for the API response, the disk cache and the snapshot alike.
+ * What it returns is rebuilt field by field, so nothing unchecked rides along. An entry it rejects
+ * does not exist for routing, help or completion.
+ */
+export function checkActions(raw: unknown): Checked | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const out: Checked = { actions: [], invalidNames: 0, malformed: 0 };
+  const seen = new Set<string>();
+  for (const e of raw as unknown[]) {
+    const a = e as Partial<Action> | null;
+    if (
+      typeof a !== 'object' || a === null ||
+      typeof a.name !== 'string' || typeof a.tool !== 'string' || typeof a.mode !== 'string' ||
+      typeof a.summary !== 'string' || typeof a.available !== 'boolean' ||
+      (a.reason !== undefined && a.reason !== null && typeof a.reason !== 'string')
+    ) {
+      out.malformed++;
+    } else if (!ACTION_NAME.test(a.name) || !TOOL_NAME.test(a.tool)) {
+      out.invalidNames++;
+    } else if (!seen.has(a.name)) {
+      seen.add(a.name);
+      out.actions.push({ name: a.name, tool: a.tool, mode: a.mode, summary: a.summary, available: a.available, ...(a.reason ? { reason: a.reason } : {}) });
+    }
+  }
+  return out;
+}
+
+const plural = (n: number): string => `${n} ${n === 1 ? 'entry' : 'entries'}`;
+
+/**
+ * A list file from disk (the cache, or the snapshot). Wrong types anywhere mean "no cache": one
+ * warning, and the caller refetches. Well-typed entries with a bad name are dropped and counted.
+ */
+function checkStoredList(ctx: Ctx | undefined, raw: unknown): ActionList | undefined {
+  if (raw === undefined) return undefined;
+  const l = raw as Partial<ActionList> | null;
+  const checked = typeof l === 'object' && l !== null ? checkActions(l.actions) : undefined;
+  if (!checked || checked.malformed || (l!.etag !== undefined && typeof l!.etag !== 'string')) {
+    if (ctx) warnOnce(ctx, 'cache-shape', 'warning: the cached action list is damaged; ignoring it');
+    return undefined;
+  }
+  if (checked.invalidNames && ctx) warnOnce(ctx, 'cache-names', `warning: ignored ${plural(checked.invalidNames)} with an invalid action name in the cached action list`);
+  const time = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) ? v : 0);
+  return {
+    etag: l!.etag,
+    fetched_at: time(l!.fetched_at),
+    checked_at: time(l!.checked_at),
+    store_id: typeof l!.store_id === 'string' ? l!.store_id : null,
+    count: checked.actions.length,
+    actions: checked.actions,
+  };
+}
+
 const hostDir = (ctx: Ctx): string => join(cacheDir(ctx.io), hostKey(ctx.flags.apiUrl));
 const listPath = (ctx: Ctx, store = ctx.flags.store): string => join(hostDir(ctx), storeKey(store), 'actions.json');
 const helpPath = (ctx: Ctx, name: string): string =>
@@ -41,12 +109,11 @@ const helpPath = (ctx: Ctx, name: string): string =>
  * `etag`). When present it is used wherever no disk cache exists yet, so help and completion work
  * before the first sign-in. No snapshot ships today; this function is the whole contract.
  */
-export async function loadSnapshot(): Promise<ActionList | undefined> {
+export async function loadSnapshot(ctx?: Ctx): Promise<ActionList | undefined> {
   try {
     const path = fileURLToPath(new URL('../snapshot.json', import.meta.url));
-    const s = JSON.parse(await readFile(path, 'utf8')) as Partial<ActionList>;
-    if (!Array.isArray(s.actions)) return undefined;
-    return { etag: s.etag, fetched_at: 0, checked_at: 0, store_id: s.store_id ?? null, count: s.actions.length, actions: s.actions, snapshot: true };
+    const s = checkStoredList(ctx, JSON.parse(await readFile(path, 'utf8')));
+    return s && { ...s, fetched_at: 0, checked_at: 0, snapshot: true };
   } catch {
     return undefined;
   }
@@ -54,8 +121,7 @@ export async function loadSnapshot(): Promise<ActionList | undefined> {
 
 /** The cached list for exactly this host + store, or undefined. Disk only. */
 export async function readList(ctx: Ctx): Promise<ActionList | undefined> {
-  const l = await readJson<ActionList>(listPath(ctx));
-  return l && Array.isArray(l.actions) ? l : undefined;
+  return checkStoredList(ctx, await readJson<unknown>(listPath(ctx)));
 }
 
 /**
@@ -73,10 +139,10 @@ export async function readListForHelp(ctx: Ctx): Promise<ActionList | undefined>
   }
   for (const d of ['_default', ...dirs.filter((x) => x !== '_default').sort()]) {
     if (!dirs.includes(d)) continue;
-    const l = await readJson<ActionList>(join(hostDir(ctx), d, 'actions.json'));
-    if (l && Array.isArray(l.actions)) return l;
+    const l = checkStoredList(ctx, await readJson<unknown>(join(hostDir(ctx), d, 'actions.json')));
+    if (l) return l;
   }
-  return loadSnapshot();
+  return loadSnapshot(ctx);
 }
 
 /** Fetches or revalidates the list. Returns whether the body changed. Throws on any failure. */
@@ -94,15 +160,20 @@ export async function syncList(ctx: Ctx, cached?: ActionList): Promise<{ list: A
     await writeJson(listPath(ctx), list);
     return { list, changed: false };
   }
-  const body = res.json as { store_id?: string | null; actions?: Action[] } | undefined;
-  if (res.status !== 200 || !Array.isArray(body?.actions)) throw apiError(res);
+  const body = res.json as { store_id?: unknown; actions?: unknown } | null | undefined;
+  const checked = res.status === 200 && typeof body === 'object' && body !== null ? checkActions(body.actions) : undefined;
+  if (!checked) throw apiError(res);
+  // The boundary: a name that is not area.resource.verb never reaches the cache, so it can never
+  // become a command, a help line or a completion candidate.
+  const refused = checked.invalidNames + checked.malformed;
+  if (refused) warnOnce(ctx, 'api-names', `warning: ignored ${plural(refused)} with an invalid action name or shape in the API's action list`);
   const list: ActionList = {
     etag: res.headers.get('etag') ?? undefined,
     fetched_at: now,
     checked_at: now,
-    store_id: body.store_id ?? null,
-    count: body.actions.length,
-    actions: body.actions,
+    store_id: typeof body!.store_id === 'string' ? body!.store_id : null,
+    count: checked.actions.length,
+    actions: checked.actions,
   };
   await writeJson(listPath(ctx), list);
   return { list, changed: true };
@@ -125,7 +196,7 @@ export async function ensureList(ctx: Ctx, opts: { force?: boolean; silent?: boo
       return cached;
     }
     if (e.exitCode === EXIT.NETWORK) {
-      const snap = await loadSnapshot();
+      const snap = await loadSnapshot(ctx);
       if (snap) {
         note(ctx, `warning: could not fetch the action list (${e.message}); using the list bundled with this version`);
         return snap;

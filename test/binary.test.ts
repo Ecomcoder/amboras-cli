@@ -79,10 +79,10 @@ describe.skipIf(!built)('the built executable', () => {
     expect((await amboras(['orders', 'list', '--api-url', 'http://127.0.0.1:9'], { AMBORAS_TOKEN: 'x', XDG_CACHE_HOME: join(dir, 'c2') })).code).toBe(5);
   });
 
-  it('completion scripts are valid shell and name the cached areas', async () => {
+  it('completion scripts are valid shell and complete from the cache at Tab time', async () => {
     for (const shell of ['bash', 'zsh']) {
       const script = (await amboras(['completion', shell])).stdout;
-      expect(script).toContain('orders');
+      expect(script).not.toContain('orders'); // static: no word of the action list is in the script
       const file = join(dir, `completion.${shell}`);
       writeFileSync(file, script);
       const check = spawnSync(shell, ['-n', file]);

@@ -1,11 +1,11 @@
 import { readFile } from 'node:fs/promises';
 import { parseArgs, type ParseArgsConfig } from 'node:util';
-import { ensureList, fetchHelp, readHelp, readList, readListForHelp, syncList, clearHostCache, type Action, type ActionList } from './cache.js';
+import { ensureList, fetchHelp, isActionName, readHelp, readList, readListForHelp, syncList, clearHostCache, type Action, type ActionList } from './cache.js';
 import { note, printHelp, printJson, type Ctx, type GlobalFlags } from './context.js';
 import { CliError, EXIT, usage } from './errors.js';
-import { actionHelp, CORE_COMMANDS, CORE_HELP, groupHelp, topHelp } from './help.js';
-import type { IO } from './io.js';
-import { DEFAULT_API_URL, hostKey, normalizeApiUrl } from './paths.js';
+import { actionHelp, CORE_COMMANDS, CORE_HELP, flag, groupHelp, table, topHelp } from './help.js';
+import { clean, terminalJson, type IO } from './io.js';
+import { DEFAULT_API_URL, hostKey, isStoreId, normalizeApiUrl } from './paths.js';
 import { children, commandFor, resolve, suggest } from './tree.js';
 
 type Options = NonNullable<ParseArgsConfig['options']>;
@@ -30,11 +30,11 @@ const PARAM_OPTIONS: Options = {
   params: { type: 'string', multiple: true },
   'params-file': { type: 'string', multiple: true },
 };
-const COMMAND_OPTIONS: Record<string, Options> = {
+const COMMAND_OPTIONS = table<Options>({
   login: { scope: { type: 'string' }, 'no-browser': { type: 'boolean' } },
   actions: { tool: { type: 'string' }, search: { type: 'string' } },
   run: PARAM_OPTIONS,
-};
+});
 
 /** Where a parameter came from, kept in command-line order: later sources override earlier ones. */
 type ParamOp =
@@ -83,10 +83,11 @@ function parse(input: string[]): Parsed {
   const command = at >= 0 ? argv[at] : undefined;
   const dynamic = command !== undefined && !(command in CORE_COMMANDS);
   const takesParams = dynamic || command === 'run';
-  const options: Options = { ...GLOBAL_OPTIONS, ...(dynamic ? PARAM_OPTIONS : (COMMAND_OPTIONS[command ?? ''] ?? {})) };
+  // No prototype: `--constructor` or `--__proto__` must look up as "not one of ours", like any other unknown flag.
+  const options: Options = table({ ...GLOBAL_OPTIONS, ...(dynamic ? PARAM_OPTIONS : (COMMAND_OPTIONS[command ?? ''] ?? {})) });
   const { tokens } = parseArgs({ args: argv, options, strict: false, allowPositionals: true, tokens: true });
 
-  const out: Parsed = { command, dynamic, positionals: [], values: {}, ops: [], help };
+  const out: Parsed = { command, dynamic, positionals: [], values: table({}), ops: [], help };
   for (let i = 0; i < tokens.length; i++) {
     const t = tokens[i]!;
     if (t.kind === 'positional') out.positionals.push(t.value);
@@ -128,9 +129,39 @@ const jsonOrString = (raw: string): unknown => {
   }
 };
 
+const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+/**
+ * Refuses a parameter name that could reach an object's prototype, here or in whatever parses the
+ * request next: at the top level, in any dotted segment of the name, and at any depth of a JSON
+ * value. Assigning `__proto__` on a plain object sets its prototype and the parameter silently
+ * vanishes from the request; that is an error the user must see, not a dropped parameter.
+ */
+function checkKeys(value: unknown, from: string): void {
+  if (typeof value !== 'object' || value === null) return;
+  if (Array.isArray(value)) {
+    for (const v of value) checkKeys(v, from);
+    return;
+  }
+  for (const key of Object.keys(value)) {
+    checkKey(key, from);
+    checkKeys((value as Record<string, unknown>)[key], from);
+  }
+}
+
+function checkKey(key: string, from: string): void {
+  if (key.split('.').some((part) => FORBIDDEN_KEYS.has(part))) throw usage(`${from}: "${key}" is not allowed as a parameter name`);
+}
+
 async function buildParams(ctx: Ctx, ops: ParamOp[]): Promise<Record<string, unknown>> {
-  const params: Record<string, unknown> = {};
-  const object = (raw: string, from: string): Record<string, unknown> => {
+  // No prototype: no name, whatever it is, can be anything but an own property of this object.
+  const params = Object.create(null) as Record<string, unknown>;
+  const set = (key: string, value: unknown, from: string): void => {
+    checkKey(key, from);
+    checkKeys(value, from);
+    params[key] = value;
+  };
+  const merge = (raw: string, from: string): void => {
     let v: unknown;
     try {
       v = JSON.parse(raw);
@@ -138,15 +169,15 @@ async function buildParams(ctx: Ctx, ops: ParamOp[]): Promise<Record<string, unk
       throw usage(`${from} is not valid JSON: ${(e as Error).message}`);
     }
     if (typeof v !== 'object' || v === null || Array.isArray(v)) throw usage(`${from} must be a JSON object`);
-    return v as Record<string, unknown>;
+    for (const key of Object.keys(v)) set(key, (v as Record<string, unknown>)[key], from);
   };
   for (const op of ops) {
     if (op.kind === 'pair') {
       const eq = op.raw.indexOf('=');
       if (eq <= 0) throw usage(`--param expects key=value, got "${op.raw}"`);
-      params[op.raw.slice(0, eq)] = jsonOrString(op.raw.slice(eq + 1));
+      set(op.raw.slice(0, eq), jsonOrString(op.raw.slice(eq + 1)), '--param');
     } else if (op.kind === 'json') {
-      Object.assign(params, object(op.raw, '--params'));
+      merge(op.raw, '--params');
     } else if (op.kind === 'file') {
       let text: string;
       if (op.path === '-') text = await ctx.io.readStdin();
@@ -157,9 +188,9 @@ async function buildParams(ctx: Ctx, ops: ParamOp[]): Promise<Record<string, unk
           throw usage(`cannot read --params-file ${op.path}: ${(e as NodeJS.ErrnoException).code ?? (e as Error).message}`);
         }
       }
-      Object.assign(params, object(text, op.path === '-' ? 'stdin' : op.path));
+      merge(text, op.path === '-' ? 'stdin' : op.path);
     } else {
-      params[op.key] = op.value === true ? true : jsonOrString(op.value);
+      set(op.key, op.value === true ? true : jsonOrString(op.value), `--${op.key}`);
     }
   }
   return params;
@@ -194,7 +225,11 @@ async function buildFlags(io: IO, v: Record<string, string | boolean>): Promise<
   else {
     const { readConfig } = await import('./storage.js');
     const saved = (await readConfig(io)).default_store?.[hostKey(apiUrl)];
-    if (saved) [store, storeSource] = [saved, 'config'];
+    if (typeof saved === 'string' && isStoreId(saved)) [store, storeSource] = [saved, 'config']; // a damaged entry is no default
+  }
+  // A store id is a UUID. It names a cache directory and goes into requests: nothing else is accepted.
+  if (store !== undefined && !isStoreId(store)) {
+    throw usage(`${storeSource === 'flag' ? '--store' : 'AMBORAS_STORE'}: a store id is a UUID such as 0b9e6c1e-2f4a-4d7b-9a3c-5e8f7a6b1c2d`, ['`amboras stores` lists the stores of this connection.']);
   }
   return {
     json: v.json === true,
@@ -210,10 +245,13 @@ async function buildFlags(io: IO, v: Record<string, string | boolean>): Promise<
   };
 }
 
+const block = (message: string): string => clean(message, { multiline: true }).replace(/\n+/g, '\n  ').trimEnd();
+
 /** Runs the CLI. Returns the exit code; never calls process.exit, so tests can run it in-process. */
 export async function run(argv: string[], io: IO): Promise<number> {
   let json = argv.includes('--json');
   try {
+    await (await import('./storage.js')).tightenDirs(io);
     if (argv[0] === '__complete') return await completeCommand(argv.slice(1), io);
     const parsed = parse(argv);
     const flags = await buildFlags(io, parsed.values);
@@ -221,13 +259,16 @@ export async function run(argv: string[], io: IO): Promise<number> {
     return await dispatch({ io, flags }, parsed);
   } catch (e) {
     if (e instanceof CliError) {
-      if (json) io.err(JSON.stringify(e.body ?? { error: { code: e.code, message: e.message } }) + '\n');
-      else io.err(`error: ${e.message}\ncode: ${e.code}\n${e.hints.map((h) => h + '\n').join('')}`);
+      // The message, code and hints may quote the server (API errors, store names, OAuth `error` /
+      // `error_description`): this is the one place they reach the terminal.
+      if (json) io.err(terminalJson(e.body ?? { error: { code: e.code, message: e.message } }) + '\n');
+      // A message may have several lines; the later ones are indented, so none can pose as a line of ours.
+      else io.err(`error: ${block(e.message)}\ncode: ${clean(e.code)}\n${e.hints.map((h) => clean(h) + '\n').join('')}`);
       return e.exitCode;
     }
     const message = e instanceof Error ? e.message : String(e);
-    if (json) io.err(JSON.stringify({ error: { code: 'internal', message } }) + '\n');
-    else io.err(`error: ${message}\ncode: internal\n`);
+    if (json) io.err(terminalJson({ error: { code: 'internal', message } }) + '\n');
+    else io.err(`error: ${block(message)}\ncode: internal\n`);
     return EXIT.ACTION_FAILED;
   }
 }
@@ -272,6 +313,7 @@ async function dispatch(ctx: Ctx, p: Parsed): Promise<number> {
       noArgs(1);
       const name = p.positionals[0];
       if (!name) throw usage('describe needs an action name', ['Example: amboras describe orders.orders.list']);
+      if (!isActionName(name)) throw usage(`"${name}" is not an action name (area.resource.verb)`, ['Example: amboras describe orders.orders.list']);
       const list = await readListForHelp(ctx);
       const action = list?.actions.find((a) => a.name === name) ?? { name };
       return showActionHelp(ctx, action, list, true);
@@ -280,6 +322,7 @@ async function dispatch(ctx: Ctx, p: Parsed): Promise<number> {
       noArgs(1);
       const name = p.positionals[0];
       if (!name) throw usage('run needs an action name', ['Example: amboras run orders.orders.list -p limit=5']);
+      if (!isActionName(name)) throw usage(`"${name}" is not an action name (area.resource.verb)`, ['Example: amboras run orders.orders.list -p limit=5']);
       if (p.help) return dynamicHelp(ctx, name.split('.'));
       let list = await listForRun(ctx);
       let action = list.actions.find((a) => a.name === name);
@@ -296,7 +339,7 @@ async function dispatch(ctx: Ctx, p: Parsed): Promise<number> {
     case 'completion': {
       noArgs(1);
       const { completionScript } = await import('./completion.js');
-      const script = completionScript(p.positionals[0] ?? '', (await readListForHelp(ctx))?.actions ?? []);
+      const script = completionScript(p.positionals[0] ?? '');
       if (!script) throw usage('completion needs a shell: bash, zsh or fish');
       io.out(script);
       return EXIT.OK;
@@ -386,11 +429,13 @@ async function dynamicRun(ctx: Ctx, words: string[], ops: ParamOp[]): Promise<nu
 
 async function runAction(ctx: Ctx, action: Action, ops: ParamOp[]): Promise<number> {
   const params = await buildParams(ctx, ops);
+  // Anything whose mode is not exactly the string "read" is a write. The mode comes from the cached
+  // list and no request is made to re-check it: the server enforces permissions, this is a convenience.
   if (action.mode !== 'read' && !ctx.flags.yes) {
     if (!ctx.io.stdinIsTTY) {
       throw usage(`${action.name} is a write action and needs confirmation, but this is not a terminal`, ['Pass --yes to run it without asking.']);
     }
-    const answer = await ctx.io.prompt(`Run ${action.name} in ${ctx.flags.store ?? 'the default store'}? [y/N] `);
+    const answer = await ctx.io.prompt(`Run ${clean(action.name)} in ${clean(ctx.flags.store ?? 'the default store')}? [y/N] `);
     if (!/^y(es)?$/i.test(answer.trim())) throw new CliError(EXIT.USAGE, 'cancelled', 'cancelled; nothing was run');
   }
   return postAction(ctx, action.name, params, ctx.flags.store);
@@ -486,6 +531,7 @@ async function storesCommand(ctx: Ctx, p: Parsed): Promise<number> {
   const host = hostKey(ctx.flags.apiUrl);
   if (sub === 'use' || sub === 'unset') {
     if (sub === 'use' ? !id || extra : id) throw usage(`usage: amboras stores ${sub === 'use' ? 'use <store-id>' : 'unset'}`);
+    if (sub === 'use' && !isStoreId(id!)) throw usage('a store id is a UUID such as 0b9e6c1e-2f4a-4d7b-9a3c-5e8f7a6b1c2d', ['`amboras stores` lists the stores of this connection.']);
     const { updateConfig } = await import('./storage.js');
     await updateConfig(ctx.io, (c) => {
       if (sub === 'use') (c.default_store ??= {})[host] = id!;
@@ -521,7 +567,7 @@ async function actionsCommand(ctx: Ctx, p: Parsed): Promise<number> {
     return EXIT.OK;
   }
   const pad = Math.max(0, ...rows.map((a) => a.name.length));
-  for (const a of rows) ctx.io.out(`${a.name.padEnd(pad)}  ${a.mode.padEnd(5)}  ${a.summary}${a.available ? '' : `  (unavailable${a.reason ? `: ${a.reason}` : ''})`}\n`);
+  for (const a of rows) ctx.io.out(`${a.name.padEnd(pad)}  ${clean(a.mode).padEnd(5)}  ${clean(a.summary)}${flag(a)}\n`);
   note(ctx, `${rows.length} of ${list.actions.length} actions. Run one with \`amboras ${rows[0] ? commandFor(rows[0].name) : '<area> <resource> <verb>'}\`.`);
   return EXIT.OK;
 }
@@ -529,7 +575,7 @@ async function actionsCommand(ctx: Ctx, p: Parsed): Promise<number> {
 /** Hidden: `amboras __complete <words…>` prints completion candidates. Disk only, never fails. */
 async function completeCommand(words: string[], io: IO): Promise<number> {
   try {
-    const flags = await buildFlags(io, {});
+    const flags = { ...(await buildFlags(io, {})), quiet: true }; // never a warning into the user's prompt
     const { complete } = await import('./completion.js');
     const list = await readListForHelp({ io, flags });
     const found = complete(list?.actions ?? [], words.length ? words : ['']);

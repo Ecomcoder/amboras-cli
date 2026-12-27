@@ -13,7 +13,7 @@ for (const a of areas)
   for (const r of [a, 'settings', 'rules', 'exports', 'imports', 'tags', 'notes', 'events', 'items', 'links'])
     for (const v of ['list', 'get', 'count', 'create', 'update'])
       actions.push({ name: `${a}.${r}.${v}`, tool: `${a}_read`, mode: v.length > 5 ? 'write' : 'read', summary: `Does ${v} on ${a} ${r}, with the fields and filters the plan of the store allows it to use.`, available: true });
-const cache = join(dir, 'cache', 'amboras', 'mcp.amboras.com', '_default');
+const cache = join(dir, 'cache', 'amboras', 'https_mcp.amboras.com_443', '_default');
 mkdirSync(cache, { recursive: true });
 const file = join(cache, 'actions.json');
 writeFileSync(file, JSON.stringify({ etag: '"bench"', fetched_at: Date.now(), checked_at: Date.now(), count: actions.length, actions }));

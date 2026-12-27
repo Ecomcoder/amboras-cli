@@ -1,4 +1,4 @@
-import type { IO } from './io.js';
+import { clean, terminalJson, type IO } from './io.js';
 
 export interface GlobalFlags {
   json: boolean;
@@ -20,6 +20,8 @@ export interface Ctx {
   flags: GlobalFlags;
   /** Set once this process has asked the API for the action list, so it never asks (or warns) twice. */
   syncAttempted?: boolean;
+  /** Kinds of warning already printed by this process (see `warnOnce`). */
+  warned?: Set<string>;
 }
 
 /**
@@ -28,14 +30,29 @@ export interface Ctx {
  * `--json --quiet` leaves it as the only one. Errors do not go through here.
  */
 export function note(ctx: Ctx, text: string): void {
-  if (!ctx.flags.quiet) ctx.io.err(text + '\n');
+  // Notes often quote the server (an error message inside a warning): one line, no control characters.
+  if (!ctx.flags.quiet) ctx.io.err(clean(text) + '\n');
 }
 
+/** A warning that is printed at most once per run, however many files or retries trigger it. */
+export function warnOnce(ctx: Ctx, kind: string, text: string): void {
+  if ((ctx.warned ??= new Set()).has(kind)) return;
+  ctx.warned.add(kind);
+  note(ctx, text);
+}
+
+/**
+ * The result on stdout. With --json it is JSON.stringify's bytes, untouched (it escapes C0, so a
+ * consumer gets exactly the server's value). Without it a person is reading a terminal: DEL and C1,
+ * which JSON.stringify leaves raw, are written as \\u escapes.
+ */
 export function printJson(ctx: Ctx, data: unknown): void {
-  ctx.io.out(JSON.stringify(data === undefined ? null : data, null, 2) + '\n');
+  const value = data === undefined ? null : data;
+  ctx.io.out((ctx.flags.json ? JSON.stringify(value, null, 2) : terminalJson(value, 2)) + '\n');
 }
 
 /** Help text on stdout; section headings in bold when colour is on (a terminal, no NO_COLOR, no --no-color). */
-export function printHelp(ctx: Ctx, text: string): void {
+export function printHelp(ctx: Ctx, input: string): void {
+  const text = clean(input, { multiline: true }); // the builders clean each server field; this is the backstop
   ctx.io.out(ctx.flags.color ? text.replace(/^(Usage:|[A-Z][A-Za-z ]*(?: \(.*\))?:)/gm, '\x1b[1m$1\x1b[0m') : text);
 }

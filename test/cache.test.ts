@@ -2,6 +2,7 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { loadSnapshot } from '../src/cache.js';
+import { hostKey } from '../src/paths.js';
 import { FakeApi } from './fake-server.js';
 import { Sandbox } from './harness.js';
 
@@ -23,7 +24,7 @@ const goOffline = async (): Promise<void> => {
   stopped = true;
 };
 
-const listFile = (): string => join(box.cacheDir, new URL(api.url).host.replace(':', '_'), '_default', 'actions.json');
+const listFile = (): string => join(box.cacheDir, hostKey(api.url), '_default', 'actions.json');
 const cached = (): any => JSON.parse(readFileSync(listFile(), 'utf8'));
 const listGets = (): number => api.seen('/v1/actions', 'GET').length;
 const HOUR = 3600_000;
@@ -37,9 +38,9 @@ describe('action list cache', () => {
     expect(cached().actions).toHaveLength(api.actions.length);
     expect(api.actions.length).toBeGreaterThan(1200);
 
-    await box.cli('actions', 'sync', '--store', 'store-b');
-    expect(existsSync(join(listFile(), '..', '..', 'store-b', 'actions.json'))).toBe(true);
-    expect(api.seen('/v1/actions', 'GET')[1]!.query.get('store_id')).toBe('store-b');
+    await box.cli('actions', 'sync', '--store', '00000000-0000-4000-8000-0000000000bb');
+    expect(existsSync(join(listFile(), '..', '..', '00000000-0000-4000-8000-0000000000bb', 'actions.json'))).toBe(true);
+    expect(api.seen('/v1/actions', 'GET')[1]!.query.get('store_id')).toBe('00000000-0000-4000-8000-0000000000bb');
   });
 
   it('is not revalidated within the hour', async () => {

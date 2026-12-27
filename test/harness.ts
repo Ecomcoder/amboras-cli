@@ -30,6 +30,8 @@ export class Sandbox {
     if (!location) throw new Error(`authorize did not redirect: ${res.status} ${await res.text()}`);
     await fetch(location);
   };
+  /** A stand-in OS keychain (see test/security.test.ts). Absent: the credentials file is used. */
+  keyring: IO['keyring'];
   /** Everything ever written, for "the token never appears" checks. */
   transcript = '';
 
@@ -77,6 +79,7 @@ export class Sandbox {
       now: () => this.clock,
       platform: 'linux',
       homedir: this.dir,
+      keyring: this.keyring,
     };
     const code = await run(args, io);
     return { code, stdout, stderr };

@@ -29,7 +29,7 @@ describe('login', () => {
     const reg = api.seen('/o/reg')[0]!.json;
     expect(reg.client_name).toBe('Amboras CLI');
     expect(reg.token_endpoint_auth_method).toBe('none');
-    expect(reg.redirect_uris[0]).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/callback$/);
+    expect(reg.redirect_uris).toEqual(['http://127.0.0.1/callback']); // no port: a fresh one is bound per sign-in (RFC 8252 §7.3)
 
     // the authorize request: PKCE S256, state, and the RFC 8707 resource from the metadata
     const authz = new URL(box.opened[0]!);
@@ -82,17 +82,44 @@ describe('login', () => {
     expect(box.opened).toHaveLength(0);
   });
 
-  it('refuses a callback whose state does not match (exit 3)', async () => {
+  it('a callback whose state does not match is ignored: it neither completes nor aborts the sign-in', async () => {
+    const answers: number[] = [];
     box.browser = async (url) => {
       const res = await fetch(url, { redirect: 'manual' });
-      const loc = new URL(res.headers.get('location')!);
-      loc.searchParams.set('state', 'forged');
-      await fetch(loc);
+      const real = new URL(res.headers.get('location')!);
+      const forged = new URL(real);
+      forged.searchParams.set('state', 'forged');
+      const denied = new URL(real.origin + real.pathname + '?error=access_denied&state=forged');
+      const noState = new URL(real.origin + real.pathname + '?code=stolen');
+      for (const u of [forged, denied, noState]) answers.push((await fetch(u)).status);
+      answers.push((await fetch(real, { method: 'POST' })).status); // right state, wrong method
+      answers.push((await fetch(real.origin + '/elsewhere' + real.search)).status);
+      expect(existsSync(credsPath())).toBe(false); // still waiting
+      answers.push((await fetch(real)).status);
     };
     const r = await box.cli('login');
+    expect(answers).toEqual([400, 400, 400, 404, 404, 200]);
+    expect(r.code).toBe(0);
+    expect(existsSync(credsPath())).toBe(true);
+  });
+
+  it('with only forged callbacks the sign-in times out; it is never failed by them', async () => {
+    box.browser = async (url) => {
+      const redirect = new URL(url).searchParams.get('redirect_uri')!;
+      await fetch(`${redirect}?error=access_denied&error_description=gotcha&state=forged`);
+    };
+    const r = await box.cli('login', '--timeout', '0.3');
     expect(r.code).toBe(3);
-    expect(r.stderr).toContain('state check failed');
-    expect(existsSync(credsPath())).toBe(false);
+    expect(r.stderr).toContain('code: login_timeout');
+    expect(r.stderr).not.toContain('gotcha');
+  });
+
+  it('binds a fresh loopback port for every sign-in', async () => {
+    await box.cli('login');
+    await box.cli('login');
+    const ports = box.opened.map((u) => new URL(new URL(u).searchParams.get('redirect_uri')!).port);
+    expect(ports[0]).not.toBe(ports[1]);
+    expect(api.seen('/o/reg')).toHaveLength(1);
   });
 
   it('gives up when the sign-in is not completed in time (exit 3)', async () => {
@@ -206,9 +233,9 @@ describe('whoami / logout', () => {
     expect(plain.stdout).toContain('Default store:  none');
     expect(plain.stdout).not.toContain('Stored in');
 
-    const verbose = await box.cli('whoami', '--verbose', '--store', 's-1');
+    const verbose = await box.cli('whoami', '--verbose', '--store', '00000000-0000-4000-8000-000000000051');
     expect(verbose.stdout).toContain(`Stored in:      file ${credsPath()}`);
-    expect(verbose.stdout).toContain('Default store:  s-1 (--store)');
+    expect(verbose.stdout).toContain('Default store:  00000000-0000-4000-8000-000000000051 (--store)');
 
     const json = JSON.parse((await box.cli('whoami', '--json')).stdout);
     expect(json).toMatchObject({ signed_in: true, token_source: 'stored', token_expires_at: '2026-01-15T13:00:00.000Z' });

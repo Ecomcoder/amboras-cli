@@ -1,5 +1,7 @@
 import { CliError, EXIT } from './errors.js';
 import type { Ctx } from './context.js';
+import { clean } from './io.js';
+import { isSecureUrl } from './paths.js';
 
 export interface HttpResponse {
   status: number;
@@ -25,6 +27,10 @@ export interface HttpRequest {
  * duration to stderr. Bodies are never logged, and Authorization is always masked.
  */
 export async function http(ctx: Ctx, req: HttpRequest): Promise<HttpResponse> {
+  // The sink for every URL the CLI requests, discovered or stored: https, or http to this machine.
+  if (!isSecureUrl(req.url)) {
+    throw new CliError(EXIT.ACTION_FAILED, 'insecure_url', `refusing to send a request to ${safeHost(req.url)}: it is not https`);
+  }
   const headers: Record<string, string> = { accept: 'application/json', 'user-agent': 'amboras-cli', ...req.headers };
   let body: string | undefined;
   if (req.json !== undefined) {
@@ -61,7 +67,7 @@ export async function http(ctx: Ctx, req: HttpRequest): Promise<HttpResponse> {
     if (ctx.flags.verbose) ctx.io.err(`< network error: ${why}\n`);
     throw new CliError(EXIT.NETWORK, timedOut ? 'timeout' : 'network', `cannot reach ${host}: ${why}`);
   }
-  if (ctx.flags.verbose) ctx.io.err(`< ${res.status} ${res.statusText} (${ctx.io.now() - started} ms)\n`);
+  if (ctx.flags.verbose) ctx.io.err(`< ${res.status} ${clean(res.statusText)} (${ctx.io.now() - started} ms)\n`);
   let json: unknown;
   if (text) {
     try {

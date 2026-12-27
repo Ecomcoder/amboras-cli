@@ -6,6 +6,8 @@ import { loadCredentials, type Credentials, type StorageKind } from './storage.j
 
 const EXPIRY_SKEW_MS = 30_000;
 
+export const isExpired = (ctx: Ctx, c: Credentials): boolean => c.expires_at !== undefined && c.expires_at - EXPIRY_SKEW_MS <= ctx.io.now();
+
 export type TokenSource = 'env' | StorageKind;
 
 export interface Session {
@@ -25,7 +27,7 @@ export async function peekSession(ctx: Ctx): Promise<Session | undefined> {
 async function currentSession(ctx: Ctx): Promise<Session> {
   const s = await peekSession(ctx);
   if (!s) throw notSignedIn();
-  if (s.creds?.expires_at !== undefined && s.creds.expires_at - EXPIRY_SKEW_MS <= ctx.io.now()) {
+  if (s.creds && isExpired(ctx, s.creds)) {
     const { refresh } = await import('./oauth.js');
     const creds = await refresh(ctx, s.creds);
     return { token: creds.access_token, source: s.source, creds };
