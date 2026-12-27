@@ -2,7 +2,7 @@ import type { Action } from './cache.js';
 import { CORE_COMMANDS, table } from './help.js';
 import { children, resolve } from './tree.js';
 
-const GLOBAL = ['--json', '--store', '--api-url', '--yes', '--timeout', '--no-color', '--quiet', '--verbose', '--help', '--version'];
+const GLOBAL = ['--json', '--output', '--fields', '--store', '--api-url', '--yes', '--timeout', '--no-color', '--quiet', '--verbose', '--help', '--version'];
 const PARAMS = ['--param', '--params', '--params-file', '--all'];
 const CORE_FLAGS = table<string[]>({
   login: ['--scope', '--no-browser'],

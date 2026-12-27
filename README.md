@@ -88,11 +88,58 @@ They are applied in command-line order, so a later one overrides an earlier one.
 flags (below) are never parameters; pass a parameter with one of those names through `-p`.
 A value that starts with `-` needs the `=` form: `--offset=-1`.
 
+### Output
+
+An action's result is printed as a **table on a terminal** and as **JSON when stdout is not a
+terminal**, so a pipe or a script gets pure JSON without asking. `--output` (`-o`) chooses; `--json`
+is `--output json`.
+
+```text
+$ amboras products list --limit 2
+ID      TITLE     HANDLE    STATUS     CREATED AT
+prod_1  Blue mug  blue-mug  published  2026-01-02 03:04
+prod_2  Red mug   red-mug   draft      2026-02-03 08:20
+2 of 57 shown. --limit and --offset page; --output json shows every field.
+
+$ amboras products list --limit 2 --output json | jq '.products[].id'
+"prod_1"
+"prod_2"
+
+$ amboras products list --limit 1 --output yaml --fields id,title,variants.sku
+products:
+  - id: prod_1
+    title: Blue mug
+    variants.sku:
+      - BM-1
+      - BM-2
+count: 57
+offset: 0
+limit: 1
+```
+
+- **table** is generic, with no per-action code. A list (the result itself, or its one list
+  property) becomes rows; a single object becomes a list of its fields; anything else is printed as
+  it is. Columns are the short scalar fields, the well-known ones first (`id`, `name`/`title`,
+  `handle`, `status`, …), for as many as fit the terminal; a row never wraps, a long cell ends in
+  `…`, and a timestamp is shown as `YYYY-MM-DD HH:MM` (UTC). The line after the table goes to
+  stderr.
+- **json** is the API's value. On a terminal it is coloured unless `--no-color` / `NO_COLOR`.
+- **yaml** is the same value as YAML.
+- `--fields id,title,variants.sku` picks the columns: dot paths into each row, a step through an
+  array taken in each element, an unknown path left empty. With `json` and `yaml` each row keeps
+  only those fields, and the envelope keeps its paging fields.
+
+`--output` and `--fields` are the CLI's own flags: to send an action a parameter with one of those
+names, use `-p fields=…`. `describe`, `actions`, `stores` and `whoami` keep their own output and
+honour `--output json` as they honour `--json`. Errors are not affected.
+
 ### Global flags
 
 | Flag | |
 |---|---|
-| `--json` | Machine output: exactly the JSON result on stdout, nothing else (see below for which commands) |
+| `-o`, `--output table\|json\|yaml` | How an action's result is printed (env `AMBORAS_OUTPUT`; see Output) |
+| `--json` | The same as `--output json`. Machine output: exactly the JSON result on stdout, nothing else (see below for which commands) |
+| `--fields a,b.c` | Only these fields of each row (dot paths; see Output) |
 | `--store <id>` | The store to act in (env `AMBORAS_STORE`) |
 | `--api-url <url>` | The API to call (env `AMBORAS_API_URL`, default `https://mcp.amboras.com`) |
 | `-y`, `--yes` | Do not ask before a write action |
@@ -244,6 +291,7 @@ is opened with the system opener (`open`, `xdg-open`, `rundll32`).
 |---|---|
 | `AMBORAS_TOKEN` | Access token for CI; used instead of the stored sign-in (`login` / `logout` still manage the stored one) |
 | `AMBORAS_STORE` | Default store id (a UUID) |
+| `AMBORAS_OUTPUT` | Default output format: `table`, `json` or `yaml` |
 | `AMBORAS_API_URL` | API base URL: `https`, or `http` to `localhost` / `127.0.0.1` / `[::1]` only |
 | `AMBORAS_NO_KEYRING` | Keep the sign-in in the credentials file, not the OS keychain |
 | `NO_COLOR` | No colour |

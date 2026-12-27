@@ -1,7 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { parseArgs, type ParseArgsConfig } from 'node:util';
 import { ensureList, fetchHelp, isActionName, readHelp, readList, readListForHelp, syncList, clearHostCache, type Action, type ActionList } from './cache.js';
-import { note, printHelp, printJson, type Ctx, type GlobalFlags } from './context.js';
+import { note, OUTPUT_FORMATS, printHelp, printJson, printResult, type Ctx, type GlobalFlags, type OutputFormat } from './context.js';
 import { CliError, EXIT, usage } from './errors.js';
 import { actionHelp, CORE_COMMANDS, CORE_HELP, flag, groupHelp, table, topHelp } from './help.js';
 import { clean, terminalJson, type IO } from './io.js';
@@ -12,6 +12,8 @@ type Options = NonNullable<ParseArgsConfig['options']>;
 
 const GLOBAL_OPTIONS: Options = {
   json: { type: 'boolean' },
+  output: { type: 'string', short: 'o' },
+  fields: { type: 'string' },
   store: { type: 'string' },
   'api-url': { type: 'string' },
   yes: { type: 'boolean', short: 'y' },
@@ -23,7 +25,7 @@ const GLOBAL_OPTIONS: Options = {
   version: { type: 'boolean', short: 'V' },
 };
 /** Global flags that take a value: skipped (with their value) when looking for the command word. */
-const VALUE_GLOBALS = new Set(['--store', '--api-url', '--timeout']);
+const VALUE_GLOBALS = new Set(['--store', '--api-url', '--timeout', '--output', '-o', '--fields']);
 
 const PARAM_OPTIONS: Options = {
   param: { type: 'string', short: 'p', multiple: true },
@@ -236,8 +238,24 @@ async function buildFlags(io: IO, v: Record<string, string | boolean>): Promise<
   if (store !== undefined && !isStoreId(store)) {
     throw usage(`${storeSource === 'flag' ? '--store' : 'AMBORAS_STORE'}: a store id is a UUID such as 0b9e6c1e-2f4a-4d7b-9a3c-5e8f7a6b1c2d`, ['`amboras stores` lists the stores of this connection.']);
   }
+  // --json is --output json. Not asked for at all: a table for a person, JSON for a pipe.
+  const format = (raw: string, from: string): OutputFormat => {
+    const f = OUTPUT_FORMATS.find((o) => o === raw.toLowerCase());
+    if (!f) throw usage(`${from} expects table, json or yaml, got "${raw}"`);
+    return f;
+  };
+  let asked = typeof v.output === 'string' ? format(v.output, '--output') : undefined;
+  if (v.json === true) {
+    if (asked !== undefined && asked !== 'json') throw usage(`--json and --output ${asked} cannot both be given`);
+    asked = 'json';
+  }
+  if (asked === undefined && v.json !== false && io.env.AMBORAS_OUTPUT) asked = format(io.env.AMBORAS_OUTPUT, 'AMBORAS_OUTPUT');
+  const fields = typeof v.fields === 'string' ? v.fields.split(',').map((f) => f.trim()).filter(Boolean) : undefined;
+  if (fields && !fields.length) throw usage('--fields expects a comma-separated list of field names, such as id,title,variants.sku');
   return {
-    json: v.json === true,
+    json: asked === 'json',
+    output: asked ?? (io.stdoutIsTTY ? 'table' : 'json'),
+    fields,
     store,
     storeSource,
     apiUrl,
@@ -254,7 +272,8 @@ const block = (message: string): string => clean(message, { multiline: true }).r
 
 /** Runs the CLI. Returns the exit code; never calls process.exit, so tests can run it in-process. */
 export async function run(argv: string[], io: IO): Promise<number> {
-  let json = argv.some((a) => /^--json(=(true|1|yes))?$/i.test(a));
+  // Until the flags are parsed: was JSON asked for? (An error in the flags themselves is printed that way too.)
+  let json = argv.some((a, i) => /^--json(=(true|1|yes))?$/i.test(a) || /^(--output|-o)=json$/i.test(a) || ((a === '--output' || a === '-o') && argv[i + 1]?.toLowerCase() === 'json'));
   try {
     await (await import('./storage.js')).tightenDirs(io);
     if (argv[0] === '__complete') return await completeCommand(argv.slice(1), io);
@@ -466,8 +485,7 @@ async function callAction(ctx: Ctx, name: string, params: Record<string, unknown
 }
 
 async function postAction(ctx: Ctx, name: string, params: Record<string, unknown>, store: string | undefined): Promise<number> {
-  // v0: pretty-printed JSON for people too (no table renderer yet); stdout carries only the data.
-  printJson(ctx, await callAction(ctx, name, params, store));
+  printResult(ctx, await callAction(ctx, name, params, store));
   return EXIT.OK;
 }
 

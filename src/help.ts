@@ -22,7 +22,10 @@ export const CORE_COMMANDS: Record<string, string> = table({
 });
 
 const GLOBAL_FLAGS = `Global flags:
-  --json             Machine output: only the JSON result on stdout
+  -o, --output <f>   table, json or yaml (default: table on a terminal, json otherwise;
+                     env AMBORAS_OUTPUT)
+  --json             The same as --output json: only the JSON result on stdout
+  --fields <a,b.c>   Only these fields of each row (dot paths)
   --store <id>       The store to act in (env AMBORAS_STORE)
   --api-url <url>    The API to call (env AMBORAS_API_URL)
   -y, --yes          Do not ask before running a write action
