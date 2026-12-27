@@ -127,18 +127,19 @@ type Spawn = typeof import('node:child_process').spawn;
  */
 export async function startUpdateCheck(spawnImpl?: Spawn): Promise<void> {
   try {
-    const [{ spawn }, { fileURLToPath }, { homedir }, { UPDATE_CHECK_COMMAND }] = await Promise.all([
+    const [{ spawn }, { fileURLToPath }, { tmpdir }, { UPDATE_CHECK_COMMAND }] = await Promise.all([
       import('node:child_process'),
       import('node:url'),
       import('node:os'),
       import('./update.js'),
     ]);
     // cwd: the child must not hold the caller's directory open (it can outlive the command by seconds).
+    // The temp directory, because it exists on every machine (a home directory may not).
     const child = (spawnImpl ?? spawn)(process.execPath, [fileURLToPath(new URL('./cli.js', import.meta.url)), UPDATE_CHECK_COMMAND], {
       detached: true,
       stdio: 'ignore',
       windowsHide: true,
-      cwd: homedir(),
+      cwd: tmpdir(),
     });
     child.on('error', () => undefined);
     child.unref();

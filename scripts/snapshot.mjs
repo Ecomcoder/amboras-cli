@@ -6,7 +6,7 @@
 //
 // The list is the same for every store apart from availability; nothing about the store is kept.
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -43,9 +43,8 @@ if (!Array.isArray(actions) || actions.length < 500) {
 }
 // A public file: only the five public fields, and nothing that looks like an id, an address or a secret.
 const kept = actions.map((a) => ({ name: a.name, tool: a.tool, mode: a.mode, summary: a.summary, available: a.available, ...(a.reason ? { reason: a.reason } : {}) }));
-// `cli_version` ties the file to one release: a test fails when package.json moves on without a fresh snapshot.
-const { version } = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
-const text = JSON.stringify({ cli_version: version, store_id: null, count: kept.length, actions: kept });
+// `generated_at` says how old the list is; the version it ships in is decided at release.
+const text = JSON.stringify({ generated_at: new Date().toISOString().slice(0, 10), store_id: null, count: kept.length, actions: kept });
 const suspicious = [/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i, /[\w.+-]+@[\w-]+\.[a-z]{2,}/i, /https?:\/\//i, /eyJ[A-Za-z0-9_-]{10,}/, /\b(sk|pk|rk|amc)_[A-Za-z0-9_-]{8,}/];
 for (const re of suspicious) {
   const hit = re.exec(text);

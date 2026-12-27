@@ -5,6 +5,10 @@
 //   - package.json's version is above every tag (a new minor or major line, set in the pull request):
 //     package.json's version;
 //   - otherwise: the highest tag with its patch number raised by one.
+//
+// Only tags reachable from the commit count. A run for an older commit that is started again after a
+// later release therefore works out a version that is already taken, and the workflow's tag job
+// refuses it; and a tag pushed on some other branch never moves the release line.
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 
@@ -15,7 +19,7 @@ export const above = (a, b) => {
   return false;
 };
 
-/** `tags`: every tag of the repository; `here`: the tags on this commit; `declared`: package.json's version. */
+/** `tags`: the tags reachable from this commit (never a tag on another branch, or on a later commit); `here`: the tags on this commit; `declared`: package.json's version. */
 export function nextVersion(tags, here, declared) {
   const highest = (list) => list.map(parse).filter(Boolean).sort((a, b) => (above(a, b) ? 1 : above(b, a) ? -1 : 0)).pop();
   const again = highest(here);
@@ -30,5 +34,5 @@ export function nextVersion(tags, here, declared) {
 if (import.meta.url === `file://${process.argv[1]}`) {
   const git = (...args) => execFileSync('git', args, { encoding: 'utf8' }).split('\n').filter(Boolean);
   const declared = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
-  console.log(nextVersion(git('tag', '--list', 'v*'), git('tag', '--points-at', 'HEAD', '--list', 'v*'), declared));
+  console.log(nextVersion(git('tag', '--merged', 'HEAD', '--list', 'v*'), git('tag', '--points-at', 'HEAD', '--list', 'v*'), declared));
 }

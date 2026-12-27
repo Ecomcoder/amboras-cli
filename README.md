@@ -373,4 +373,6 @@ list, the package files or this README), the Release workflow runs the tests, ta
 version after the last `v*.*.*` tag, tags the commit, and sends the package to npm with provenance
 through trusted publishing; there is no npm token. To start a new minor or major line, set `version`
 in `package.json` above the last tag in the same pull request. `package.json` is not written back:
-the tag is the record of what was released.
+the tag is the record of what was released. The tag and the GitHub release are written when the
+version is sent to npm; while npm holds a version as staged, a maintainer approves it there before it
+can be installed.

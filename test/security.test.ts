@@ -695,8 +695,25 @@ describe('README and workflows', () => {
     expect(maj > 11 || (maj === 11 && (min > 5 || (min === 5 && pat >= 1)))).toBe(true);
     // Every action is pinned to a full commit SHA, and no job reads an untrusted value into a script.
     for (const use of y.match(/uses: .*/g)!) expect(use).toMatch(/@[0-9a-f]{40} # v/);
-    expect(y).not.toMatch(/\$\{\{\s*github\.(event|head_ref)/);
     expect(publish.indexOf('npm ci')).toBeLessThan(publish.indexOf('npm stage publish --'));
+    // Exactly these jobs: a fifth one could ask for the credential unseen.
+    expect([...jobs.matchAll(/^  ([\w-]+):$/gm)].map((m) => m[1])).toEqual(['verify', 'tag', 'publish', 'notes']);
+    // Everything `publish` runs, in order: nothing of the repository's but the compiler, no cache, no other ref.
+    expect([...publish.matchAll(/^      - (?:name: .*\n        )?(uses|run): (.*)$/gm)].map((m) => `${m[1]}: ${m[2]!.replace(/@[0-9a-f]{40} # v[\d.]+$/, '')}`)).toEqual([
+      'uses: actions/checkout',
+      'uses: actions/setup-node',
+      'run: |',
+      'run: npm ci --ignore-scripts',
+      'run: npm version "$VERSION" --no-git-tag-version --allow-same-version',
+      'run: npm run build',
+    ]);
+    expect(publish.match(/^        run: \|$/gm)).toHaveLength(2); // the npm pin above, and the publish step below
+    expect(publish).toMatch(/npm view "@amboras-dev\/cli@\$VERSION" version[\s\S]*npm stage publish --provenance --access public --ignore-scripts\n          fi\n/);
+    expect(publish).not.toMatch(/cache:|ref:|curl|wget|node |npx/);
+    expect(tag + notes).not.toMatch(/curl|wget|node |npx|uses:/);
+    expect(y.match(/persist-credentials: false/g)).toHaveLength(y.match(/actions\/checkout@/g)!.length);
+    // No `${{ }}` inside a script: values reach the shell through `env:` only.
+    for (const block of y.matchAll(/^ +(?:- )?run: (\|\n(?: {10,}.*\n)+|.*\n)/gm)) expect(block[1]).not.toContain('${{');
     expect(read('.github/workflows/ci.yml')).toMatch(/^permissions:\n  contents: read\n/m);
   });
 });

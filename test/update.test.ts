@@ -190,6 +190,7 @@ describe('starting the child', () => {
     expect(calls[0]!.args[1]).toBe('__update-check');
     expect(calls[0]!.args[0]).toMatch(/[\\/]cli\.[jt]s$/); // next to io: the real entry point once built
     expect(calls[0]!.opts).toMatchObject({ detached: true, stdio: 'ignore', windowsHide: true });
+    expect(existsSync(calls[0]!.opts.cwd as string)).toBe(true); // a directory that exists, and not the caller's
     expect(unref).toBe(1);
   });
 
