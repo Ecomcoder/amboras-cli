@@ -83,10 +83,10 @@ describe.skipIf(!built)('the built executable', () => {
     if (process.platform === 'win32') return;
     const { execFile } = await import('node:child_process');
     const sh = (script: string): Promise<string> =>
-      new Promise((done, fail) => execFile('/bin/sh', ['-c', script], { env: { ...process.env, XDG_CONFIG_HOME: join(dir, 'empty'), XDG_CACHE_HOME: join(dir, 'c3') } }, (e, out) => (e ? fail(e) : done(out.trim()))));
+      new Promise((done, fail) => execFile('/bin/sh', ['-c', script], { env: { ...process.env, XDG_CONFIG_HOME: join(dir, 'empty'), XDG_CACHE_HOME: join(dir, 'c3'), AMBORAS_NO_KEYRING: '1', AMBORAS_API_URL: 'http://127.0.0.1:9' } }, (e, out) => (e ? fail(e) : done(out.trim()))));
     const cli = join(process.cwd(), 'dist/cli.js');
-    // The reader (`true`) is gone before the command ends; the command wrote nothing to stdout.
-    expect(await sh(`(sleep 0.3; "${process.execPath}" "${cli}" nonsense 2>/dev/null; echo $? >"${dir}/st") | true; cat "${dir}/st"`)).toBe('2');
+    // The reader (`true`) is gone before the command ends; the command (a usage error) wrote nothing to stdout.
+    expect(await sh(`(sleep 0.3; "${process.execPath}" "${cli}" --timeout x whoami 2>/dev/null; echo $? >"${dir}/st") | true; cat "${dir}/st"`)).toBe('2');
     // A reader that takes one line and leaves: exit 0, nothing on stderr.
     expect(await sh(`("${process.execPath}" "${cli}" --help 2>"${dir}/err"; echo $? >"${dir}/st2") | head -1 >/dev/null; cat "${dir}/st2" "${dir}/err"`)).toBe('0');
   });
