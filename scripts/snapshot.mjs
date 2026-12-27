@@ -3,12 +3,12 @@
 // the first sign-in. Two sources:
 //
 //   node scripts/snapshot.mjs --public https://mcp.amboras.com     (what the release runs)
-//       reads GET <url>/v1/catalog, the server's action list that needs no sign-in. With
+//       reads GET <url>/v1/action-catalog, the server's action list that needs no sign-in. With
 //       --keep-on-failure, a server that cannot be read or an answer that fails a check leaves the
 //       committed snapshot.json as it is and exits 0: a release is never blocked by this.
 //
 //   npm run build && node scripts/snapshot.mjs --store <a store id of yours>     (by hand, signed in)
-//       reads the list through the built CLI. Use it against a server without /v1/catalog.
+//       reads the list through the built CLI. Use it against a server without /v1/action-catalog.
 //
 // Either way the file holds only names, tools, modes, summaries and availability, and it is refused
 // if anything in it looks like an id, an address or a secret.
@@ -35,11 +35,11 @@ const MAX_BYTES = 4 * 1024 * 1024;
 const NAME = /^[a-z0-9_]+(\.[a-z0-9_]+){2}$/;
 const TOOL = /^[a-z0-9_]+$/;
 
-/** GET <base>/v1/catalog: https only, no redirect, a size cap, 20 s. */
+/** GET <base>/v1/action-catalog: https only, no redirect, a size cap, 20 s. */
 async function fromServer(base) {
   let url;
   try {
-    url = new URL('/v1/catalog', base);
+    url = new URL('/v1/action-catalog', base);
   } catch {
     return giveUp(`--public needs a URL, got "${String(base).slice(0, 60)}"`);
   }
@@ -47,7 +47,7 @@ async function fromServer(base) {
   let text;
   try {
     const response = await fetch(url, { redirect: 'error', signal: AbortSignal.timeout(20_000), headers: { accept: 'application/json' } });
-    if (response.status !== 200) return giveUp(`${url.host} answered ${response.status} for /v1/catalog`);
+    if (response.status !== 200) return giveUp(`${url.host} answered ${response.status} for /v1/action-catalog`);
     text = await response.text();
   } catch (e) {
     return giveUp(`${url.host} could not be read (${e?.name ?? 'error'})`);

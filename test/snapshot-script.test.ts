@@ -47,7 +47,7 @@ function run(args: string[]): Promise<{ code: number; out: string; file: string 
 
 describe('scripts/snapshot.mjs --public', () => {
   it('writes the server list: only the public fields, in the shape the CLI reads', async () => {
-    const base = await serve((path) => (path === '/v1/catalog' ? { status: 200, body: JSON.stringify(list(600, (a) => { a[3] = action(3, { available: false, reason: 'Done in the admin.', extra: 'dropped' }); })) } : { status: 404, body: '{}' }));
+    const base = await serve((path) => (path === '/v1/action-catalog' ? { status: 200, body: JSON.stringify(list(600, (a) => { a[3] = action(3, { available: false, reason: 'Done in the admin.', extra: 'dropped' }); })) } : { status: 404, body: '{}' }));
     const r = await run(['--public', base]);
     expect(r.code, r.out).toBe(0);
     const written = JSON.parse(r.file!);
@@ -61,7 +61,7 @@ describe('scripts/snapshot.mjs --public', () => {
   const refused: [string, () => { status: number; body: string; headers?: Record<string, string> }][] = [
     ['a server without the route', () => ({ status: 404, body: '{}' })],
     ['a server error', () => ({ status: 503, body: 'down' })],
-    ['a redirect', () => ({ status: 302, body: '', headers: { location: 'https://elsewhere.example/v1/catalog' } })],
+    ['a redirect', () => ({ status: 302, body: '', headers: { location: 'https://elsewhere.example/v1/action-catalog' } })],
     ['an answer that is not JSON', () => ({ status: 200, body: '<html>' })],
     ['a list that is too short', () => ({ status: 200, body: JSON.stringify(list(20)) })],
     ['a name that breaks the naming rule', () => ({ status: 200, body: JSON.stringify(list(600, (a) => { a[5]!.name = 'area.things; rm -rf'; })) })],
