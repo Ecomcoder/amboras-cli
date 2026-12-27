@@ -1,0 +1,33 @@
+name: Release
+
+# Publishes to npm when a version tag is pushed (v1.2.3). Uses npm trusted publishing (OIDC):
+# there is NO npm token secret. One-time setup on npmjs.com: package settings → Trusted Publisher →
+# this repository and this workflow file name (release.yml).
+on:
+  push:
+    tags: ['v*.*.*']
+
+permissions:
+  contents: read
+  id-token: write # the OIDC token npm exchanges for a short-lived publish credential
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24 # trusted publishing needs Node >= 22.14
+          registry-url: https://registry.npmjs.org
+      - name: npm new enough for trusted publishing (>= 11.5.1)
+        run: |
+          npm install -g npm@latest
+          node -e "const [a,b,c]=process.argv[1].split('.').map(Number); if (a<11||(a===11&&(b<5||(b===5&&c<1)))) { console.error('npm '+process.argv[1]+' is too old'); process.exit(1) }" "$(npm --version)"
+      - run: npm ci
+      - name: The tag matches package.json
+        run: test "v$(node -p "require('./package.json').version")" = "$GITHUB_REF_NAME"
+      - run: npm run typecheck
+      - run: npm run build
+      - run: npm test
+      - run: npm publish --provenance --access public

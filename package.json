@@ -1,0 +1,37 @@
+{
+  "name": "@amboras-dev/cli",
+  "version": "0.1.0",
+  "description": "Command-line client for the Amboras Action API",
+  "license": "MIT",
+  "type": "module",
+  "bin": {
+    "amboras": "dist/cli.js"
+  },
+  "files": [
+    "dist",
+    "snapshot.json",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "build": "rm -rf dist && tsc -p tsconfig.build.json && chmod +x dist/cli.js",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run --maxWorkers=2",
+    "bench": "node scripts/bench.mjs",
+    "prepublishOnly": "npm run build"
+  },
+  "optionalDependencies": {
+    "@napi-rs/keyring": "^1.1.6"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "typescript": "^5.7.0",
+    "vitest": "^3.0.0"
+  }
+}

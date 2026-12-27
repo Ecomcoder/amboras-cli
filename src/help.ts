@@ -1,0 +1,207 @@
+import type { Action, ActionList } from './cache.js';
+import { children, commandFor } from './tree.js';
+
+export const CORE_COMMANDS: Record<string, string> = {
+  login: 'Sign in through the browser',
+  logout: 'Sign out and forget the stored sign-in',
+  whoami: 'Show the API host, sign-in state and default store',
+  stores: 'List the stores this connection serves',
+  actions: 'List or search the actions the API offers',
+  describe: "Show one action's help",
+  run: 'Run an action by its full name',
+  completion: 'Print a shell completion script (bash, zsh, fish)',
+  help: 'Show help for a command',
+};
+
+const GLOBAL_FLAGS = `Global flags:
+  --json             Machine output: only the JSON result on stdout
+  --store <id>       The store to act in (env AMBORAS_STORE)
+  --api-url <url>    The API to call (env AMBORAS_API_URL)
+  -y, --yes          Do not ask before running a write action
+  --timeout <secs>   Give up on a request after this long (default 120)
+  --no-color         No colour (also NO_COLOR, or when not a terminal)
+  -q, --quiet        No progress or warning messages
+  --verbose          Log requests to stderr (tokens are masked)
+  -h, --help         Help for any command
+  -V, --version      Print the version`;
+
+const PARAM_FLAGS = `Parameters (later ones override earlier ones):
+  -p, --param key=value   One parameter; the value is read as JSON when it parses, else as text
+  --params '<json>'       A JSON object of parameters
+  --params-file <path>    A JSON file of parameters ("-" reads stdin)
+  --<name> <value>        Shorthand for --param <name>=<value>`;
+
+export const CORE_HELP: Record<string, string> = {
+  login: `Usage: amboras login [--scope "<scope ...>"] [--no-browser]
+
+Sign in through the browser. The CLI opens the sign-in page, waits on a local
+port for the answer, and stores the sign-in in the OS keychain (or, when no
+keychain is available, in a file only you can read).
+
+Flags:
+  --scope "<a b>"   Ask for these access scopes (space-separated)
+  --no-browser      Print the sign-in URL instead of opening a browser
+
+In CI, skip login and set AMBORAS_TOKEN to an access token.`,
+  logout: `Usage: amboras logout
+
+Forget the stored sign-in for this API host and its cached action list.`,
+  whoami: `Usage: amboras whoami [--verbose] [--json]
+
+Show the API host, whether you are signed in, when the access token expires and
+the default store. The token itself is never shown. --verbose also says where
+the sign-in is stored. Exits 3 when not signed in.`,
+  stores: `Usage: amboras stores [--json]
+       amboras stores use <store-id>
+       amboras stores unset
+
+List the stores this connection serves (runs store.connected_stores.list).
+"use" saves a default store for this API host; --store and AMBORAS_STORE
+override it. "unset" removes it.`,
+  actions: `Usage: amboras actions [--tool <tool>] [--search <text>] [--json]
+       amboras actions sync
+
+List the actions the API offers for this connection and store. "sync" asks the
+API for the current list now (otherwise it is checked at most once an hour).
+
+Flags:
+  --tool <tool>     Only actions of this tool
+  --search <text>   Only actions whose name or summary contains the text`,
+  describe: `Usage: amboras describe <area.resource.verb> [--json]
+
+Show an action's help: what it does and the parameters it takes.`,
+  run: `Usage: amboras run <area.resource.verb> [parameters] [--yes] [--json]
+
+Run an action. The same as: amboras <area> <resource> <verb> [parameters]
+A write action asks before it runs; pass --yes to skip the question.
+
+${PARAM_FLAGS}`,
+  completion: `Usage: amboras completion <bash|zsh|fish>
+
+Print a completion script. It completes commands, areas, resources and verbs
+from the cached action list, without calling the API.
+
+  bash:  source <(amboras completion bash)
+  zsh:   source <(amboras completion zsh)
+  fish:  amboras completion fish | source`,
+  help: `Usage: amboras help [command ...]
+
+Show help for a command. The same as: amboras <command> --help`,
+};
+
+function columns(words: string[], indent = '  ', width = 78): string {
+  const lines: string[] = [];
+  let line = indent;
+  for (const w of words) {
+    if (line.length > indent.length && line.length + w.length + 2 > width) {
+      lines.push(line.trimEnd());
+      line = indent;
+    }
+    line += w + '  ';
+  }
+  if (line.trim()) lines.push(line.trimEnd());
+  return lines.join('\n');
+}
+
+export function topHelp(list: ActionList | undefined, version: string): string {
+  const pad = Math.max(...Object.keys(CORE_COMMANDS).map((c) => c.length));
+  const core = Object.entries(CORE_COMMANDS).map(([c, d]) => `  ${c.padEnd(pad)}  ${d}`).join('\n');
+  const areas = list ? children(list.actions, []) : [];
+  const discovered = areas.length
+    ? `Store commands (${list!.actions.length} actions${list!.snapshot ? ', bundled list' : ''}):
+${columns(areas)}
+
+  amboras <area> --help lists what an area can do.`
+    : `Store commands:
+  None cached yet. Run \`amboras login\`, then \`amboras actions sync\`.`;
+  return `amboras ${version} - command-line client for the Amboras Action API
+
+Usage:
+  amboras <command> [flags]
+  amboras <area> <resource> <verb> [parameters]
+
+Commands:
+${core}
+
+${discovered}
+
+${GLOBAL_FLAGS}
+
+Examples:
+  amboras login
+  amboras orders list --limit 5
+  amboras products products create -p title="Blue mug" --yes
+  amboras describe orders.orders.list
+`;
+}
+
+const flag = (a: Action): string => (a.available ? '' : `  (unavailable${a.reason ? `: ${a.reason}` : ''})`);
+
+/** Help for `amboras <area>` or `amboras <area> <resource>`: what is below it. */
+export function groupHelp(actions: Action[], prefix: string[]): string {
+  const kids = children(actions, prefix);
+  const byName = new Map(actions.map((a) => [a.name, a]));
+  const cmd = `amboras ${prefix.join(' ')}`;
+  const lines: string[] = [];
+  const leaves = kids.filter((k) => byName.has([...prefix, k].join('.')));
+  const groups = kids.filter((k) => children(actions, [...prefix, k]).length > 0);
+  if (leaves.length) {
+    const pad = Math.max(...leaves.map((k) => k.length));
+    lines.push(`Usage: ${cmd} <verb> [parameters]`, '', 'Verbs:');
+    for (const k of leaves) {
+      const a = byName.get([...prefix, k].join('.'))!;
+      lines.push(`  ${k.padEnd(pad)}  ${a.mode.padEnd(5)}  ${a.summary}${flag(a)}`);
+    }
+  }
+  if (groups.length) {
+    if (leaves.length) lines.push('');
+    else lines.push(`Usage: ${cmd} <resource> <verb> [parameters]`, '');
+    lines.push('Resources:');
+    for (const g of groups) {
+      const short = prefix.length === 1 && g === prefix[0];
+      lines.push(`  ${g}${short ? `   (short form: ${cmd} <verb>)` : ''}`);
+      lines.push(columns(children(actions, [...prefix, g]), '    '));
+    }
+  }
+  lines.push('', `${cmd} ${groups.length ? '<resource> ' : ''}<verb> --help shows an action's parameters.`);
+  return lines.join('\n') + '\n';
+}
+
+const title = (key: string): string => key.charAt(0).toUpperCase() + key.slice(1).replace(/_/g, ' ');
+
+/** `"title*:string"` → `title  string  (required)`. Anything else is printed as it came. */
+function paramLine(spec: unknown): string {
+  if (typeof spec !== 'string') return `  ${JSON.stringify(spec)}`;
+  const m = /^([^:*]+)(\*)?:(.+)$/.exec(spec);
+  if (!m) return `  ${spec}`;
+  return `  ${m[1]}  ${m[3]}${m[2] ? '  (required)' : ''}`;
+}
+
+/**
+ * Help for one action. `data` is whatever `GET /v1/actions/{name}` returned: every key in it is
+ * printed, known or not; nothing is assumed to be there.
+ */
+export function actionHelp(action: Action | { name: string }, data: unknown): string {
+  const a = action as Partial<Action> & { name: string };
+  const cmd = commandFor(a.name);
+  const long = a.name.split('.').join(' ');
+  const lines = [`${a.name}${a.mode ? `  [${a.mode}]` : ''}`];
+  if (a.summary) lines.push(a.summary);
+  if (a.available === false) lines.push(`Unavailable${a.reason ? `: ${a.reason}` : ''}`);
+  lines.push('', `Usage: amboras ${cmd} [parameters]`);
+  if (cmd !== long) lines.push(`       amboras ${long} [parameters]`);
+  lines.push(`       amboras run ${a.name} [parameters]`);
+  if (data && typeof data === 'object' && !Array.isArray(data)) {
+    for (const [key, value] of Object.entries(data as Record<string, unknown>)) {
+      lines.push('');
+      if (typeof value === 'string') lines.push(`${title(key)}:`, ...value.split('\n').map((l) => `  ${l}`));
+      else if (Array.isArray(value) && value.every((v) => typeof v === 'string')) {
+        lines.push(`${title(key)}:`, ...value.map((v) => (key === 'query' || key === 'body' ? paramLine(v) : `  ${v}`)));
+      } else lines.push(`${title(key)}:`, ...JSON.stringify(value, null, 2).split('\n').map((l) => `  ${l}`));
+    }
+  } else if (data !== undefined && data !== null) {
+    lines.push('', JSON.stringify(data, null, 2));
+  }
+  lines.push('', PARAM_FLAGS);
+  return lines.join('\n') + '\n';
+}
