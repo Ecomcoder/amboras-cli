@@ -8,15 +8,13 @@ name: Release
 # major line, set "version" in package.json above the last tag in the same pull request; that value
 # is then used as is. package.json is not written back: the tag is the record of what was released.
 #
-# The tag and the GitHub release are written when the version is SENT to npm. While npm holds a
-# version as staged, it is installable only after a maintainer approves it there.
-#
 # npm trusted publishing (OIDC): there is NO npm token secret. One-time setup on npmjs.com: package
 # settings -> Trusted Publisher -> this repository, this workflow file name (release.yml) and the
 # environment name (npm). On GitHub: Settings -> Environments -> "npm", limited to the main branch
 # (that setting, not the `if:` below, is what stops another ref from publishing).
-# While the trusted publisher allows "npm stage publish" only, the last job STAGES the version and a
-# maintainer approves it on npm with their second factor.
+# The trusted publisher allows `npm publish`: the version is installable as soon as the last job ends,
+# with no approval step. What stands between a change and every user's machine is therefore the rule
+# on main (a pull request and green CI) and this file's own checks.
 on:
   push:
     branches: [main]
@@ -116,10 +114,7 @@ jobs:
           VERSION: ${{ needs.verify.outputs.version }}
       - run: npm run build
       # --ignore-scripts: `prepublishOnly` would only repeat the build above.
-      # The package's trusted publisher on npm allows `npm stage publish` only: this job STAGES the release
-      # (npm >= 11.15). A maintainer then approves it on npmjs.com (package -> Staged Packages) or with
-      # `npm stage approve <stage-id>`, which needs their 2FA. Nothing reaches `latest` before that.
-      # A run started again for a version npm already has (published, not merely staged) ends here, green.
+      # A run started again for a version npm already has ends here, green.
       - name: Publish, unless npm already has this version
         env:
           VERSION: ${{ needs.verify.outputs.version }}
@@ -127,7 +122,7 @@ jobs:
           if [ "$(npm view "@amboras-dev/cli@$VERSION" version 2>/dev/null)" = "$VERSION" ]; then
             echo "@amboras-dev/cli@$VERSION is already on npm: nothing to publish" >> "$GITHUB_STEP_SUMMARY"
           else
-            npm stage publish --provenance --access public --ignore-scripts
+            npm publish --provenance --access public --ignore-scripts
           fi
 
   notes:

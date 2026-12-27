@@ -688,14 +688,14 @@ describe('README and workflows', () => {
     expect(publish).not.toMatch(/npm (run )?test|vitest|next-version/);
     expect(tag + notes).not.toMatch(/actions\/checkout|npm /); // the jobs that can write run none of the repository's code
     expect(y.match(/^ +- run: npm ci.*$/gm)!.map((l) => l.trim())).toEqual(['- run: npm ci --ignore-scripts', '- run: npm ci --ignore-scripts']);
-    expect(publish).toMatch(/npm stage publish .*--ignore-scripts/);
+    expect(publish).toMatch(/npm publish .*--ignore-scripts/);
     expect(y).not.toMatch(/npm@latest|npm@\^|npm@~|npm@\d+\s*$/m);
     const pinned = /npm install -g npm@(\d+)\.(\d+)\.(\d+)$/m.exec(y)!;
     const [maj, min, pat] = pinned.slice(1).map(Number) as [number, number, number];
     expect(maj > 11 || (maj === 11 && (min > 5 || (min === 5 && pat >= 1)))).toBe(true);
     // Every action is pinned to a full commit SHA, and no job reads an untrusted value into a script.
     for (const use of y.match(/uses: .*/g)!) expect(use).toMatch(/@[0-9a-f]{40} # v/);
-    expect(publish.indexOf('npm ci')).toBeLessThan(publish.indexOf('npm stage publish --'));
+    expect(publish.indexOf('npm ci')).toBeLessThan(publish.indexOf('npm publish --'));
     // Exactly these jobs: a fifth one could ask for the credential unseen.
     expect([...jobs.matchAll(/^  ([\w-]+):$/gm)].map((m) => m[1])).toEqual(['verify', 'tag', 'publish', 'notes']);
     // Everything `publish` runs, in order: nothing of the repository's but the compiler, no cache, no other ref.
@@ -708,7 +708,7 @@ describe('README and workflows', () => {
       'run: npm run build',
     ]);
     expect(publish.match(/^        run: \|$/gm)).toHaveLength(2); // the npm pin above, and the publish step below
-    expect(publish).toMatch(/npm view "@amboras-dev\/cli@\$VERSION" version[\s\S]*npm stage publish --provenance --access public --ignore-scripts\n          fi\n/);
+    expect(publish).toMatch(/npm view "@amboras-dev\/cli@\$VERSION" version[\s\S]*npm publish --provenance --access public --ignore-scripts\n          fi\n/);
     expect(publish).not.toMatch(/cache:|ref:|curl|wget|node |npx/);
     expect(tag + notes).not.toMatch(/curl|wget|node |npx|uses:/);
     expect(y.match(/persist-credentials: false/g)).toHaveLength(y.match(/actions\/checkout@/g)!.length);
