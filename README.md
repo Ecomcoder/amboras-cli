@@ -20,11 +20,17 @@ amboras login
 ```
 
 Your browser opens the Amboras sign-in page. The CLI waits on a local port
-(`http://127.0.0.1:<port>/callback`) for the answer, using OAuth 2.1 with PKCE, and stores the
-sign-in in the OS keychain. When no keychain is available it uses
-`~/.config/amboras/credentials.json`, readable only by you (mode 0600). `amboras whoami --verbose`
-says which one is in use. The access token is renewed by itself; when that is no longer possible the
-CLI says to run `amboras login` again.
+(`http://127.0.0.1:<port>/callback`, a fresh port for every sign-in) for the answer, using OAuth 2.1
+with PKCE, and stores the sign-in in the OS keychain. When no keychain is available it uses a
+`credentials.json` file readable only by you (mode 0600) in the config directory:
+
+| | Config directory |
+|---|---|
+| Linux, macOS | `$XDG_CONFIG_HOME/amboras`, else `~/.config/amboras` (so `~/.config/amboras/credentials.json`) |
+| Windows | `%APPDATA%\amboras` (so `%APPDATA%\amboras\credentials.json`), unless `XDG_CONFIG_HOME` is set |
+
+`amboras whoami --verbose` says which one is in use. The access token is renewed by itself; when that
+is no longer possible the CLI says to run `amboras login` again.
 
 | | |
 |---|---|
@@ -39,7 +45,7 @@ A token is never printed, not even with `--verbose` (the `Authorization` header 
 
 ```sh
 amboras stores                               # the stores this connection serves
-amboras stores use <store-id>                # save a default store (or pass --store / AMBORAS_STORE)
+amboras stores use <store-id>                # save a default store (a UUID; or pass --store / AMBORAS_STORE)
 
 amboras orders list --limit 5                # short form of: amboras orders orders list
 amboras orders orders get -p id=order_123
@@ -68,7 +74,7 @@ A value that starts with `-` needs the `=` form: `--offset=-1`.
 
 | Flag | |
 |---|---|
-| `--json` | Machine output: exactly the JSON result on stdout, nothing else |
+| `--json` | Machine output: exactly the JSON result on stdout, nothing else (see below for which commands) |
 | `--store <id>` | The store to act in (env `AMBORAS_STORE`) |
 | `--api-url <url>` | The API to call (env `AMBORAS_API_URL`, default `https://mcp.amboras.com`) |
 | `-y`, `--yes` | Do not ask before a write action |
@@ -81,16 +87,27 @@ A value that starts with `-` needs the `=` form: `--offset=-1`.
 Without `--json`, results are printed as indented JSON for now (there is no table view in v0).
 Data goes to stdout; messages, prompts and errors go to stderr.
 
+`--json` is honoured by: every store command and `run` (the action's `data`), `stores`,
+`stores use` / `stores unset`, `actions`, `actions sync`, `describe`, help for an area, a resource
+or an action (`amboras orders --help --json`), `login`, `logout`, `whoami`, and every error (the
+`{"error":…}` document on stderr). It does not apply to text that has no JSON form: `amboras --help`,
+the help of a built-in command (`amboras login --help`), `completion` and `--version` print the same
+text with or without it.
+
 ### Write actions ask first
 
-An action whose mode is `write` asks `Run <name> in <store>? [y/N]` on a terminal. Pass `--yes` to
-skip the question. When stdin is not a terminal and `--yes` is absent, the CLI refuses (exit 2)
-instead of guessing. Read actions never ask.
+An action whose mode is anything but exactly `read` asks `Run <name> in <store>? [y/N]` on a
+terminal. Pass `--yes` to skip the question. When stdin is not a terminal and `--yes` is absent, the
+CLI refuses (exit 2) instead of guessing. Read actions never ask. The mode comes from the cached
+action list and no extra request is made to re-check it before running: the server enforces
+permissions, the question is a convenience.
 
 ## CI
 
-Skip `login`. Set `AMBORAS_TOKEN` to an access token; the CLI uses it as is and touches no keychain
-or credentials file.
+Skip `login`. Set `AMBORAS_TOKEN` to an access token; every command that calls the API uses it as is
+and reads no keychain or credentials file. The exceptions are `login` and `logout`: they still write
+and clear the stored sign-in (keychain or file) while `AMBORAS_TOKEN` is set, and say on stderr that
+the variable keeps taking precedence. CI has no reason to run either.
 
 ```sh
 export AMBORAS_TOKEN=…            # from your secret store
@@ -140,7 +157,7 @@ amboras orders orders --help          # a resource's verbs, with summaries
 amboras orders orders list --help     # one action's parameters
 ```
 
-The list is cached on disk, per API host and store, with its `ETag`:
+The list is cached on disk, per API origin (scheme, host and port) and store, with its `ETag`:
 `$XDG_CACHE_HOME/amboras` or `~/.cache/amboras` (`%LOCALAPPDATA%\amboras\Cache` on Windows).
 
 - Running a command checks the list with the API at most once an hour (`If-None-Match`, usually a
@@ -170,8 +187,9 @@ amboras completion fish | source       # fish
 ```
 
 Completion covers built-in commands, areas, resources, verbs (short form included), action names
-after `run` / `describe`, and flag names. It asks `amboras __complete` on each Tab, which reads only
-the disk cache. It does not complete parameter names or values, and a global flag's value typed
+after `run` / `describe`, and flag names. The script is static and holds no action name: it asks
+`amboras __complete` on each Tab, which reads only the disk cache, and takes the answer as plain
+lines (nothing in it is ever evaluated by the shell). It does not complete parameter names or values, and a global flag's value typed
 before the command (`amboras --store x ord<Tab>`) confuses it.
 
 ## Startup time
@@ -203,12 +221,36 @@ is opened with the system opener (`open`, `xdg-open`, `rundll32`).
 
 | Variable | |
 |---|---|
-| `AMBORAS_TOKEN` | Access token for CI; no storage is touched |
-| `AMBORAS_STORE` | Default store id |
-| `AMBORAS_API_URL` | API base URL |
+| `AMBORAS_TOKEN` | Access token for CI; used instead of the stored sign-in (`login` / `logout` still manage the stored one) |
+| `AMBORAS_STORE` | Default store id (a UUID) |
+| `AMBORAS_API_URL` | API base URL: `https`, or `http` to `localhost` / `127.0.0.1` / `[::1]` only |
 | `AMBORAS_NO_KEYRING` | Keep the sign-in in the credentials file, not the OS keychain |
 | `NO_COLOR` | No colour |
 | `XDG_CONFIG_HOME`, `XDG_CACHE_HOME` | Where config and cache live |
+
+## Security
+
+- **https only.** The API base must be `https`; plain `http` is accepted only for `localhost`,
+  `127.0.0.1` and `[::1]`. The same rule holds for every OAuth endpoint and for the URL handed to
+  the browser. Redirects are not followed.
+- **Sign-in endpoints are validated against the API origin.** The protected-resource metadata is
+  read from the API origin; the sign-in server is the API itself or one that metadata lists; its
+  metadata must name the issuer it was fetched for (RFC 8414 §3.3); the authorization, token and
+  registration endpoints must be on that issuer's origin. The stored token endpoint is checked again
+  before every refresh. The local callback accepts only `GET /callback` with this sign-in's `state`.
+- **Tokens** live in the OS keychain, or in `credentials.json` with mode 0600 inside a 0700 config
+  directory. Only one of the two is ever read for an API origin, and `logout` clears both. Credentials,
+  the client registration and the cache are kept per API origin (scheme + host + port). A token is
+  never printed.
+- **Server text is sanitised.** Action names must be `area.resource.verb` in `[a-z0-9_]`; anything
+  else in the action list is dropped (one warning with the count). Summaries, error messages, store
+  names and every other server-provided string have control characters and escape sequences removed
+  before they reach the terminal. `--json` output of an action's `data` is the server's value,
+  byte-exact (JSON escapes control characters).
+- **Completion never evaluates server text.** The completion scripts are static; candidates are read
+  as data lines from `amboras __complete`.
+- **Reporting a vulnerability.** Please do not open a public issue. Use GitHub's private
+  vulnerability reporting on this repository (the **Security** tab → **Report a vulnerability**).
 
 ## Develop
 
