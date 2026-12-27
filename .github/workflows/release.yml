@@ -73,4 +73,7 @@ jobs:
       - run: npm ci --ignore-scripts
       - run: npm run build
       # --ignore-scripts: `prepublishOnly` would only repeat the build above.
-      - run: npm publish --provenance --access public --ignore-scripts
+      # The package's trusted publisher on npm allows `npm stage publish` only: this job STAGES the release
+      # (npm >= 11.15). A maintainer then approves it on npmjs.com (package -> Staged Packages) or with
+      # `npm stage approve <stage-id>`, which needs their 2FA. Nothing reaches `latest` before that.
+      - run: npm stage publish --provenance --access public --ignore-scripts

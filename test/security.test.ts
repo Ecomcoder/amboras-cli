@@ -677,7 +677,7 @@ describe('README and workflows', () => {
     expect(publish).toMatch(/^    needs: verify$/m);
     expect(publish).not.toMatch(/npm (run )?test|vitest/);
     expect(y.match(/^ +- run: npm ci.*$/gm)!.map((l) => l.trim())).toEqual(['- run: npm ci --ignore-scripts', '- run: npm ci --ignore-scripts']);
-    expect(publish).toMatch(/npm publish .*--ignore-scripts/);
+    expect(publish).toMatch(/npm stage publish .*--ignore-scripts/);
     expect(y).not.toMatch(/npm@latest|npm@\^|npm@~|npm@\d+\s*$/m);
     const pinned = /npm install -g npm@(\d+)\.(\d+)\.(\d+)$/m.exec(y)!;
     const [maj, min, pat] = pinned.slice(1).map(Number) as [number, number, number];
@@ -686,7 +686,7 @@ describe('README and workflows', () => {
     expect(y).toContain('test "v$version" = "$GITHUB_REF_NAME"');
     // the checks come before anything is installed or published
     expect(y.indexOf('merge-base --is-ancestor')).toBeLessThan(y.indexOf('npm ci'));
-    expect(y.indexOf('npm ci')).toBeLessThan(y.indexOf('npm publish'));
+    expect(y.indexOf('npm ci')).toBeLessThan(y.indexOf('npm stage publish'));
     expect(read('.github/workflows/ci.yml')).toMatch(/^permissions:\n  contents: read\n/m);
   });
 });
