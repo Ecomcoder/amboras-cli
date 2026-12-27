@@ -20,6 +20,11 @@ export interface Ctx {
   flags: GlobalFlags;
   /** Set once this process has asked the API for the action list, so it never asks (or warns) twice. */
   syncAttempted?: boolean;
+  /**
+   * Set when the action list in use is older than its normal lifetime and could not be refreshed
+   * (or is the bundled one): what it says about an action's mode is then not taken on trust.
+   */
+  listUnverified?: boolean;
   /** Kinds of warning already printed by this process (see `warnOnce`). */
   warned?: Set<string>;
 }

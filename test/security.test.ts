@@ -29,7 +29,7 @@ const credsPath = (): string => join(box.configDir, 'credentials.json');
 const HOUR = 3600_000;
 const STORE = '00000000-0000-4000-8000-000000000001';
 /** Anything a terminal acts on, apart from the newline the CLI itself ends lines with. */
-const CONTROL = /[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e]/;
+const CONTROL = /[\x00-\x08\x0b-\x1f\x7f-\x9f\u061c\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]|[\u{e0000}-\u{e007f}]/u;
 
 const HOSTILE = ['a.b.$(touch pwned)', 'a.b.`x`', 'a.b.c;rm', '--yes', '../x.y.z', 'A.B.C', 'a.b', 'a.b.c.d', 'a b.c.d', 'a.b.c\n', 'a.b.*', "a.b.c'"];
 const hostileActions = (): any[] => [
@@ -311,10 +311,10 @@ describe('server-provided text is sanitised before it reaches the terminal', () 
     await box.cli('actions', 'sync');
     const list = await box.cli('actions');
     expect(list.stdout.split('\n').filter(Boolean)).toHaveLength(2); // a summary cannot start a line of its own
-    for (const args of [['actions'], ['evil', '--help'], ['evil', 'thing', '--help'], ['evil', 'thing', 'list', '--help'], ['describe', 'evil.thing.list']]) {
+    for (const args of [['actions'], ['evil', '--help', '--all'], ['evil', 'thing', '--help', '--all'], ['evil', 'thing', 'list', '--help'], ['describe', 'evil.thing.list']]) {
       const r = await box.cli(...args);
       expect(r.stdout + r.stderr, args.join(' ')).not.toMatch(CONTROL);
-      if (args[0] !== 'evil' || args.length > 2) expect(r.stdout, args.join(' ')).toContain('Nice text');
+      if (args[0] !== 'evil' || args.length > 3) expect(r.stdout, args.join(' ')).toContain('Nice text');
     }
     expect((await box.cli('describe', 'evil.thing.list')).stdout).toContain('limit  number');
   });
@@ -668,6 +668,16 @@ describe('README and workflows', () => {
     expect(top).not.toContain('id-token');
     expect(jobs).toMatch(/^  publish:\n(.*\n)*?    environment: npm\n/m);
     expect(jobs).toMatch(/^    permissions:\n      contents: read\n      id-token: write/m);
+    // Dependencies' code (install scripts, tests) never runs in the job that can get the publishing credential.
+    const [verify, publish] = jobs.split(/^  publish:$/m) as [string, string];
+    expect(verify).toMatch(/^  verify:$/m);
+    expect(verify).not.toContain('id-token');
+    expect(verify).not.toContain('environment:');
+    expect(verify).toContain('npm test');
+    expect(publish).toMatch(/^    needs: verify$/m);
+    expect(publish).not.toMatch(/npm (run )?test|vitest/);
+    expect(y.match(/^ +- run: npm ci.*$/gm)!.map((l) => l.trim())).toEqual(['- run: npm ci --ignore-scripts', '- run: npm ci --ignore-scripts']);
+    expect(publish).toMatch(/npm publish .*--ignore-scripts/);
     expect(y).not.toMatch(/npm@latest|npm@\^|npm@~|npm@\d+\s*$/m);
     const pinned = /npm install -g npm@(\d+)\.(\d+)\.(\d+)$/m.exec(y)!;
     const [maj, min, pat] = pinned.slice(1).map(Number) as [number, number, number];

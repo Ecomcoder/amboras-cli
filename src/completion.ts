@@ -3,7 +3,7 @@ import { CORE_COMMANDS, table } from './help.js';
 import { children, resolve } from './tree.js';
 
 const GLOBAL = ['--json', '--store', '--api-url', '--yes', '--timeout', '--no-color', '--quiet', '--verbose', '--help', '--version'];
-const PARAMS = ['--param', '--params', '--params-file'];
+const PARAMS = ['--param', '--params', '--params-file', '--all'];
 const CORE_FLAGS = table<string[]>({
   login: ['--scope', '--no-browser'],
   actions: ['--tool', '--search'],
@@ -19,7 +19,8 @@ const CORE_ARGS = table<string[]>({
  * Candidates for the word being typed. `words` is everything after `amboras`; the last element is
  * the (possibly empty) partial word. Reads nothing but the action list it is given.
  */
-export function complete(actions: Action[], words: string[]): string[] {
+export function complete(all: Action[], words: string[]): string[] {
+  const actions = all.filter((a) => a.available); // what cannot be run is not offered
   const partial = words.at(-1) ?? '';
   const before = words.slice(0, -1).filter((w) => !w.startsWith('-'));
   const first = before[0] === 'help' ? before[1] : before[0];

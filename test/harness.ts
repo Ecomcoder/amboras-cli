@@ -19,6 +19,8 @@ export class Sandbox {
   stdinIsTTY = false;
   stdoutIsTTY = false;
   stdin = '';
+  /** Terminal width, when the test cares. */
+  columns: number | undefined;
   /** Answers to confirmation prompts, in order. */
   answers: string[] = [];
   prompts: string[] = [];
@@ -77,6 +79,7 @@ export class Sandbox {
         await this.browser(url);
       },
       now: () => this.clock,
+      columns: this.columns,
       platform: 'linux',
       homedir: this.dir,
       keyring: this.keyring,

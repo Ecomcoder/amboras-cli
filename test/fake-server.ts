@@ -37,6 +37,12 @@ export class FakeApi {
   codes = new Map<string, { challenge: string; client_id: string; redirect_uri: string }>();
   /** Answer the next matching request yourself: return undefined to fall through. */
   intercept: ((r: Recorded) => Reply | undefined) | undefined;
+  /** RFC 7009: advertise and serve a revocation endpoint. */
+  revocation = false;
+  revoked: string[] = [];
+  /** RFC 9207: what the authorization response carries as `iss` (undefined: nothing), and whether the metadata promises it. */
+  callbackIss: string | undefined;
+  advertiseIss = false;
   /** Delay every POST answer by this long (timeout tests). */
   postDelayMs = 0;
   private n = 0;
@@ -98,6 +104,8 @@ export class FakeApi {
           code_challenge_methods_supported: ['S256'],
           grant_types_supported: ['authorization_code', 'refresh_token'],
           token_endpoint_auth_methods_supported: ['none'],
+          ...(this.revocation ? { revocation_endpoint: `${this.url}/o/revoke` } : {}),
+          ...(this.advertiseIss ? { authorization_response_iss_parameter_supported: true } : {}),
         },
       };
     }
@@ -118,7 +126,15 @@ export class FakeApi {
       }
       const code = `code-${Math.random().toString(36).slice(2)}`;
       this.codes.set(code, { challenge: q.get('code_challenge')!, client_id: q.get('client_id')!, redirect_uri: redirect });
-      return { status: 302, headers: { location: `${redirect}?code=${code}&state=${encodeURIComponent(q.get('state')!)}` } };
+      const iss = this.callbackIss === undefined ? '' : `&iss=${encodeURIComponent(this.callbackIss)}`;
+      return { status: 302, headers: { location: `${redirect}?code=${code}&state=${encodeURIComponent(q.get('state')!)}${iss}` } };
+    }
+    if (r.path === '/o/revoke' && r.method === 'POST' && this.revocation) {
+      const token = new URLSearchParams(r.body).get('token') ?? '';
+      this.revoked.push(token);
+      this.accessTokens.delete(token);
+      this.refreshTokens.delete(token);
+      return { status: 200 };
     }
     if (r.path === '/o/tok' && r.method === 'POST') {
       const f = new URLSearchParams(r.body);

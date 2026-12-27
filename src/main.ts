@@ -36,6 +36,8 @@ const COMMAND_OPTIONS = table<Options>({
   run: PARAM_OPTIONS,
 });
 
+const BOOLEAN_WORDS = table<boolean>({ true: true, '1': true, yes: true, false: false, '0': false, no: false });
+
 /** Where a parameter came from, kept in command-line order: later sources override earlier ones. */
 type ParamOp =
   | { kind: 'pair'; raw: string }
@@ -100,7 +102,10 @@ function parse(input: string[]): Parsed {
       else if (t.name === 'params-file') out.ops.push({ kind: 'file', path: t.value });
       else out.values[t.name] = t.value;
     } else if (def) {
-      out.values[t.name] = true;
+      // A boolean flag may carry a value (`--yes=false`): it is honoured, never read as "present, so true".
+      const given = t.value === undefined ? true : BOOLEAN_WORDS[t.value.toLowerCase()];
+      if (given === undefined) throw usage(`${t.rawName} is on or off: it takes no value other than true, false, 1, 0, yes or no`);
+      out.values[t.name] = given;
     } else if (takesParams && t.rawName.startsWith('--')) {
       let value: string | true = true;
       const next = tokens[i + 1];
@@ -249,7 +254,7 @@ const block = (message: string): string => clean(message, { multiline: true }).r
 
 /** Runs the CLI. Returns the exit code; never calls process.exit, so tests can run it in-process. */
 export async function run(argv: string[], io: IO): Promise<number> {
-  let json = argv.includes('--json');
+  let json = argv.some((a) => /^--json(=(true|1|yes))?$/i.test(a));
   try {
     await (await import('./storage.js')).tightenDirs(io);
     if (argv[0] === '__complete') return await completeCommand(argv.slice(1), io);
@@ -283,7 +288,9 @@ async function dispatch(ctx: Ctx, p: Parsed): Promise<number> {
     printHelp(ctx, topHelp(await readListForHelp(ctx), await version()));
     return EXIT.OK;
   }
-  if (p.dynamic) return p.help ? dynamicHelp(ctx, p.positionals.length ? [p.command, ...p.positionals] : [p.command]) : dynamicRun(ctx, [p.command, ...p.positionals], p.ops);
+  // `--all` with help: also list what the API does not offer (after a store command it is not one of our flags, so it arrives as a parameter).
+  const all = p.ops.some((op) => op.kind === 'flag' && op.key === 'all' && op.value === true);
+  if (p.dynamic) return p.help ? dynamicHelp(ctx, [p.command, ...p.positionals], all) : dynamicRun(ctx, [p.command, ...p.positionals], p.ops);
 
   if (p.help && !(p.command === 'run' && p.positionals.length)) {
     printHelp(ctx, CORE_HELP[p.command]! + '\n');
@@ -323,7 +330,7 @@ async function dispatch(ctx: Ctx, p: Parsed): Promise<number> {
       const name = p.positionals[0];
       if (!name) throw usage('run needs an action name', ['Example: amboras run orders.orders.list -p limit=5']);
       if (!isActionName(name)) throw usage(`"${name}" is not an action name (area.resource.verb)`, ['Example: amboras run orders.orders.list -p limit=5']);
-      if (p.help) return dynamicHelp(ctx, name.split('.'));
+      if (p.help) return dynamicHelp(ctx, name.split('.'), all);
       let list = await listForRun(ctx);
       let action = list.actions.find((a) => a.name === name);
       if (!action && !ctx.syncAttempted) {
@@ -375,13 +382,13 @@ function unknownCommand(words: string[], list: ActionList | undefined): CliError
 }
 
 /** Help for an area, a resource or an action. Reads the action list from disk only. */
-async function dynamicHelp(ctx: Ctx, words: string[]): Promise<number> {
+async function dynamicHelp(ctx: Ctx, words: string[], all = false): Promise<number> {
   const list = await readListForHelp(ctx);
   const r = list ? resolve(list.actions, words) : { kind: 'none' as const };
   if (r.kind === 'action') return showActionHelp(ctx, r.action, list, false);
   if (r.kind === 'group') {
     if (ctx.flags.json) printJson(ctx, r.actions);
-    else printHelp(ctx, groupHelp(list!.actions, r.prefix));
+    else printHelp(ctx, groupHelp(list!.actions, r.prefix, { all, width: ctx.io.columns }));
     return EXIT.OK;
   }
   throw unknownCommand(words, list);
@@ -431,26 +438,36 @@ async function runAction(ctx: Ctx, action: Action, ops: ParamOp[]): Promise<numb
   const params = await buildParams(ctx, ops);
   // Anything whose mode is not exactly the string "read" is a write. The mode comes from the cached
   // list and no request is made to re-check it: the server enforces permissions, this is a convenience.
-  if (action.mode !== 'read' && !ctx.flags.yes) {
+  // A list that is out of date AND could not be refreshed is not trusted to say "read": it asks too.
+  const write = action.mode !== 'read';
+  if ((write || ctx.listUnverified) && !ctx.flags.yes) {
+    const why = write ? 'is a write action' : 'may have changed (the action list is out of date and could not be refreshed)';
     if (!ctx.io.stdinIsTTY) {
-      throw usage(`${action.name} is a write action and needs confirmation, but this is not a terminal`, ['Pass --yes to run it without asking.']);
+      throw usage(`${action.name} ${why} and needs confirmation, but this is not a terminal`, ['Pass --yes to run it without asking.']);
     }
+    if (!write) ctx.io.err(`${action.name} ${why}.\n`);
     const answer = await ctx.io.prompt(`Run ${clean(action.name)} in ${clean(ctx.flags.store ?? 'the default store')}? [y/N] `);
     if (!/^y(es)?$/i.test(answer.trim())) throw new CliError(EXIT.USAGE, 'cancelled', 'cancelled; nothing was run');
   }
   return postAction(ctx, action.name, params, ctx.flags.store);
 }
 
-async function postAction(ctx: Ctx, name: string, params: Record<string, unknown>, store: string | undefined): Promise<number> {
+/** Runs an action and returns its `data`. */
+async function callAction(ctx: Ctx, name: string, params: Record<string, unknown>, store: string | undefined, timeoutMs?: number): Promise<unknown> {
   const { api, apiError } = await import('./session.js');
   const res = await api(ctx, {
     method: 'POST',
     path: `/v1/actions/${encodeURIComponent(name)}`,
     json: store ? { params, store_id: store } : { params },
+    timeoutMs,
   });
   if (res.status < 200 || res.status >= 300) throw apiError(res);
+  return (res.json as { data?: unknown } | undefined)?.data;
+}
+
+async function postAction(ctx: Ctx, name: string, params: Record<string, unknown>, store: string | undefined): Promise<number> {
   // v0: pretty-printed JSON for people too (no table renderer yet); stdout carries only the data.
-  printJson(ctx, (res.json as { data?: unknown } | undefined)?.data);
+  printJson(ctx, await callAction(ctx, name, params, store));
   return EXIT.OK;
 }
 
@@ -477,12 +494,27 @@ async function loginCommand(ctx: Ctx, p: Parsed): Promise<number> {
   return EXIT.OK;
 }
 
+/**
+ * Sign out: the tokens are revoked at the sign-in server when it offers that (best effort), then
+ * the stored sign-in, the client registration, the default store and the cache of this API origin
+ * are removed. "Signed out" is only said when the stored sign-in is really gone.
+ */
 async function logoutCommand(ctx: Ctx): Promise<number> {
-  const { removeCredentials } = await import('./storage.js');
-  await removeCredentials(ctx.io, hostKey(ctx.flags.apiUrl));
+  const { loadCredentials, removeCredentials } = await import('./storage.js');
+  const host = hostKey(ctx.flags.apiUrl);
+  const stored = await loadCredentials(ctx.io, host);
+  let revoked: true | undefined | string;
+  if (stored) revoked = await (await import('./oauth.js')).revoke(ctx, stored.creds);
+  const left = await removeCredentials(ctx.io, host);
+  if (left.length) {
+    throw new CliError(EXIT.ACTION_FAILED, 'logout_failed', `not signed out: the stored sign-in could not be removed from ${left.join(' and ')}`, {
+      hints: ['It is still stored there. Remove it there yourself, or run `amboras logout` again.'],
+    });
+  }
   await clearHostCache(ctx);
+  if (typeof revoked === 'string') note(ctx, `note: the sign-in was removed from this machine, but could not be revoked at the sign-in server (${revoked}).`);
   if (ctx.io.env.AMBORAS_TOKEN) note(ctx, 'note: AMBORAS_TOKEN is still set, so commands will keep using it.');
-  if (ctx.flags.json) printJson(ctx, { signed_in: false, api: ctx.flags.apiUrl });
+  if (ctx.flags.json) printJson(ctx, { signed_in: false, api: ctx.flags.apiUrl, revoked: revoked === true ? true : revoked === undefined ? null : false });
   else ctx.io.out(`Signed out of ${new URL(ctx.flags.apiUrl).host}.\n`);
   return EXIT.OK;
 }
@@ -526,6 +558,63 @@ async function whoamiCommand(ctx: Ctx): Promise<number> {
   return EXIT.OK;
 }
 
+const STORES_ACTION = 'store.connected_stores.list';
+
+interface StoreRow {
+  id: string;
+  name: string;
+  role: string;
+  access: string;
+  status: string;
+}
+
+const STORE_NAME_MAX = 32;
+const STORES_LOOKUP_TIMEOUT_MS = 5_000;
+
+/** The stores in a `store.connected_stores.list` answer, or undefined when it has another shape. Entries of the wrong shape are skipped. */
+function storeRows(data: unknown): StoreRow[] | undefined {
+  const list = Array.isArray(data) ? data : typeof data === 'object' && data !== null ? (data as { stores?: unknown }).stores : undefined;
+  if (!Array.isArray(list)) return undefined;
+  const text = (v: unknown): string => (typeof v === 'string' ? clean(v) : '');
+  const rows: StoreRow[] = [];
+  for (const e of list as unknown[]) {
+    if (typeof e !== 'object' || e === null) continue;
+    const s = e as Record<string, unknown>;
+    const id = text(s.store_id) || text(s.id);
+    if (!id) continue;
+    const name = text(s.name);
+    rows.push({ id, name: name.length > STORE_NAME_MAX ? name.slice(0, STORE_NAME_MAX - 1) + '…' : name, role: text(s.role), access: text(s.access), status: text(s.status) });
+  }
+  return rows;
+}
+
+/**
+ * `amboras stores` for a person: a table, then at most two lines the CLI writes itself from the
+ * structured fields. The server's free-text `note` is written for programs and is shown with
+ * --json only.
+ */
+function printStores(ctx: Ctx, data: unknown): void {
+  const rows = storeRows(data);
+  if (!rows) {
+    // Not the shape this version knows: show what came, still without the note.
+    const { note: _note, ...rest } = (typeof data === 'object' && data !== null && !Array.isArray(data) ? data : { value: data ?? null }) as Record<string, unknown>;
+    printJson(ctx, 'value' in rest && Object.keys(rest).length === 1 ? rest.value : rest);
+    return;
+  }
+  if (!rows.length) {
+    note(ctx, 'This connection serves no stores.');
+    return;
+  }
+  const head: StoreRow = { name: 'NAME', id: 'STORE ID', role: 'ROLE', access: 'ACCESS', status: 'STATUS' };
+  const cols = ['name', 'id', 'role', 'access', 'status'] as const;
+  const width = (c: (typeof cols)[number]): number => Math.max(...[head, ...rows].map((r) => r[c].length));
+  const line = (r: StoreRow, mark: string): string => (mark + ' ' + cols.map((c) => r[c].padEnd(width(c))).join('  ')).trimEnd() + '\n';
+  ctx.io.out(line(head, ' ') + rows.map((r) => line(r, r.id.toLowerCase() === ctx.flags.store?.toLowerCase() ? '*' : ' ')).join(''));
+  const locked = rows.filter((r) => r.status === 'locked').length;
+  if (locked) note(ctx, `${locked} ${locked === 1 ? 'store is' : 'stores are'} locked (read-only): over the plan's store limit, or suspended.`);
+  if (!ctx.flags.store && rows.length > 1) note(ctx, 'Set a default with `amboras stores use <id>`, or pass --store.');
+}
+
 async function storesCommand(ctx: Ctx, p: Parsed): Promise<number> {
   const [sub, id, extra] = p.positionals;
   const host = hostKey(ctx.flags.apiUrl);
@@ -538,12 +627,26 @@ async function storesCommand(ctx: Ctx, p: Parsed): Promise<number> {
       else delete c.default_store?.[host];
     });
     if (ctx.flags.json) printJson(ctx, { store: sub === 'use' ? id : null });
-    else ctx.io.out(sub === 'use' ? `Default store set to ${id}.\n` : 'Default store removed.\n');
+    else if (sub === 'unset') ctx.io.out('Default store removed.\n');
+    else {
+      // Its name and state, when the API can be asked quickly; the default is saved either way.
+      let chosen: StoreRow | undefined;
+      try {
+        chosen = storeRows(await callAction(ctx, STORES_ACTION, {}, undefined, Math.min(ctx.flags.timeoutMs, STORES_LOOKUP_TIMEOUT_MS)))?.find((r) => r.id.toLowerCase() === id!.toLowerCase());
+      } catch (e) {
+        if (!(e instanceof CliError)) throw e;
+      }
+      ctx.io.out(`Default store set to ${chosen?.name ? `${chosen.name} (${id})` : id}.\n`);
+      if (chosen?.status === 'locked') note(ctx, 'This store is locked: reads work, changes will be refused.');
+    }
     return EXIT.OK;
   }
   if (sub) throw usage(`unknown stores command "${sub}"`, ['See `amboras stores --help`.']);
   // The list of stores is a question about the connection, not about one store: no store_id.
-  return postAction(ctx, 'store.connected_stores.list', {}, undefined);
+  const data = await callAction(ctx, STORES_ACTION, {}, undefined);
+  if (ctx.flags.json) printJson(ctx, data);
+  else printStores(ctx, data);
+  return EXIT.OK;
 }
 
 async function actionsCommand(ctx: Ctx, p: Parsed): Promise<number> {

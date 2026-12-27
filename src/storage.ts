@@ -142,7 +142,16 @@ export interface Credentials {
   token_endpoint: string;
   /** RFC 8707 resource indicator, when the protected-resource metadata named one. */
   resource?: string;
+  /** The API base this sign-in was made for. It is never used for another one. */
+  api?: string;
 }
+
+/**
+ * What a token must look like to go into a header: visible ASCII, no whitespace. Checked wherever
+ * a token is read (environment, keychain, file, a token response), so a value that the HTTP layer
+ * would refuse, quoting it in its error, never gets that far.
+ */
+export const isTokenShape = (token: unknown): token is string => typeof token === 'string' && /^[\x21-\x7e]+$/.test(token);
 
 export type StorageKind = 'keychain' | 'file';
 
@@ -234,21 +243,40 @@ export async function saveCredentials(io: IO, host: string, creds: Credentials):
   return withLock(io, () => saveCredentialsLocked(io, host, creds));
 }
 
-/** `logout`: clears BOTH stores and the marker, whichever was in use. */
-export async function removeCredentials(io: IO, host: string): Promise<void> {
-  await withLock(io, async () => {
+/**
+ * `logout`: clears BOTH stores, whichever was in use, then the marker, the client registration and
+ * the default store of this API origin. Returns where a credential is STILL stored when it could
+ * not be removed (empty: all gone). In that case nothing else is touched: the marker stays, so the
+ * copy that is authoritative today stays the one that is read.
+ */
+export async function removeCredentials(io: IO, host: string): Promise<string[]> {
+  return withLock(io, async () => {
+    const left: string[] = [];
     const entry = await keyringEntry(io, host);
     if (entry) {
       try {
         entry.deletePassword();
       } catch {
-        // nothing stored
+        // Either nothing was stored (some keychains throw for that), or the delete failed: look.
+        let gone = false;
+        try {
+          gone = entry.getPassword() === null;
+        } catch {
+          // cannot even be read: not known to be gone
+        }
+        if (!gone) left.push(`the OS keychain (service "${SERVICE}", account "${host}")`);
       }
     }
-    await removeFromFile(io, host);
+    try {
+      await removeFromFile(io, host);
+    } catch {
+      left.push(`the file ${credentialsFilePath(io)}`);
+    }
+    if (left.length) return left;
     await updateConfigLocked(io, (c) => {
-      if (c.credential_store) delete c.credential_store[host];
+      for (const section of [c.credential_store, c.clients, c.default_store]) if (section) delete section[host];
     });
+    return left;
   });
 }
 

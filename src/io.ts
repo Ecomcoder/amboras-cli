@@ -25,6 +25,8 @@ export interface IO {
   prompt(question: string): Promise<string>;
   openBrowser(url: string): Promise<void>;
   now(): number;
+  /** Width of the terminal on stdout, when it is one. */
+  columns?: number;
   platform: NodeJS.Platform;
   homedir: string;
   /** Tests only: stands in for the OS keychain. Absent in the real program, which loads `@napi-rs/keyring`. */
@@ -32,8 +34,13 @@ export interface IO {
 }
 
 const ESCAPE_SEQUENCES = /\x1b\[[0-?]*[ -\/]*[@-~]|\x1b[\]PX^_][^\x07\x1b]*(?:\x07|\x1b\\)?|\x1b[@-Z\\-_]?|\x9b[0-?]*[ -\/]*[@-~]/g;
-// C0 without \t \n, DEL, C1, and the Unicode bidi overrides / isolates that reorder what is displayed.
-const CONTROLS = /[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g;
+// C0 without \t \n, DEL, C1, and the Unicode characters that reorder or hide what is displayed: bidi
+// marks, overrides and isolates (U+061C, U+200E/F, U+202A-E, U+2066-9), the line and paragraph
+// separators (U+2028/9), zero-width and invisible characters (U+200B-D, U+2060-5, U+FEFF) and the
+// tag characters (U+E0000-E007F).
+const INVISIBLE = String.raw`\x7f-\x9f\u061c\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff\u{e0000}-\u{e007f}`;
+const CONTROLS = new RegExp(`[\\x00-\\x08\\x0b-\\x1f${INVISIBLE}]`, 'gu');
+const JSON_UNESCAPED = new RegExp(`[${INVISIBLE}]`, 'gu');
 
 /**
  * Makes a server-provided string safe to write to a terminal: escape sequences are removed whole,
@@ -48,12 +55,14 @@ export function clean(text: unknown, opts: { multiline?: boolean } = {}): string
 
 /**
  * JSON for a person's terminal. JSON.stringify already escapes C0 (so ESC can never start a
- * sequence), but writes DEL and C1 (0x80-0x9f, which some terminals act on) as they are: those are
- * written as \\u escapes here. The document still parses to the same value. `--json` output does
+ * sequence), but writes DEL, C1 (0x80-0x9f, which some terminals act on) and the invisible and
+ * reordering Unicode characters as they are: those are written as \\u escapes here. The document still parses to the same value. `--json` output does
  * not come through here: it stays byte-exact.
  */
 export function terminalJson(value: unknown, indent?: number): string {
-    return (JSON.stringify(value, null, indent) ?? 'null').replace(/[\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'));
+  const unit = (code: number): string => '\\u' + code.toString(16).padStart(4, '0');
+  // One escape per UTF-16 unit, so a character outside the BMP becomes its surrogate pair, as JSON writes it.
+  return (JSON.stringify(value, null, indent) ?? 'null').replace(JSON_UNESCAPED, (c) => Array.from({ length: c.length }, (_, i) => unit(c.charCodeAt(i))).join(''));
 }
 
 export async function defaultIO(): Promise<IO> {
@@ -80,6 +89,7 @@ export async function defaultIO(): Promise<IO> {
     },
     openBrowser: (url) => openBrowser(url),
     now: () => Date.now(),
+    columns: process.stdout.columns,
     platform: process.platform,
     homedir: os.homedir(),
   };

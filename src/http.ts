@@ -24,7 +24,8 @@ export interface HttpRequest {
 
 /**
  * The single place the CLI talks HTTP. --verbose logs the request line, masked headers, status and
- * duration to stderr. Bodies are never logged, and Authorization is always masked.
+ * duration to stderr. Bodies are never logged, and Authorization is always masked. Every verbose
+ * line goes through `clean()`: URLs and header values can come from the server (discovery, an ETag).
  */
 export async function http(ctx: Ctx, req: HttpRequest): Promise<HttpResponse> {
   // The sink for every URL the CLI requests, discovered or stored: https, or http to this machine.
@@ -42,10 +43,11 @@ export async function http(ctx: Ctx, req: HttpRequest): Promise<HttpResponse> {
   }
   const timeoutMs = req.timeoutMs ?? ctx.flags.timeoutMs;
   const started = ctx.io.now();
-  if (ctx.flags.verbose) {
-    ctx.io.err(`> ${req.method} ${req.url}\n`);
-    for (const [k, v] of Object.entries(headers)) ctx.io.err(`> ${k}: ${maskHeader(k, v)}\n`);
-  }
+  const verbose = (line: string): void => {
+    if (ctx.flags.verbose) ctx.io.err(clean(line) + '\n');
+  };
+  verbose(`> ${req.method} ${req.url}`);
+  for (const [k, v] of Object.entries(headers)) verbose(`> ${k}: ${maskHeader(k, v)}`);
   let res: Response;
   let text: string;
   try {
@@ -58,16 +60,17 @@ export async function http(ctx: Ctx, req: HttpRequest): Promise<HttpResponse> {
     });
     text = await res.text();
   } catch (e) {
-    const err = e as Error & { cause?: { code?: string; message?: string } };
-    const timedOut = err.name === 'TimeoutError' || err.name === 'AbortError';
+    // Never the error's own message: when a header value is refused, the runtime quotes the value
+    // (an Authorization header included). Only a fixed text and the system error code are shown.
+    const err = e as { name?: unknown; code?: unknown; cause?: { code?: unknown } } | null;
+    const timedOut = err?.name === 'TimeoutError' || err?.name === 'AbortError';
     const host = safeHost(req.url);
-    const why = timedOut
-      ? `timed out after ${+(timeoutMs / 1000).toFixed(1)} s`
-      : (err.cause?.code ?? err.cause?.message ?? err.message);
-    if (ctx.flags.verbose) ctx.io.err(`< network error: ${why}\n`);
+    const code = [err?.cause?.code, err?.code].find((c): c is string => typeof c === 'string' && /^[A-Z][A-Z0-9_]{1,39}$/.test(c));
+    const why = timedOut ? `timed out after ${+(timeoutMs / 1000).toFixed(1)} s` : (code ?? 'the request could not be sent');
+    verbose(`< network error: ${why}`);
     throw new CliError(EXIT.NETWORK, timedOut ? 'timeout' : 'network', `cannot reach ${host}: ${why}`);
   }
-  if (ctx.flags.verbose) ctx.io.err(`< ${res.status} ${clean(res.statusText)} (${ctx.io.now() - started} ms)\n`);
+  verbose(`< ${res.status} ${res.statusText} (${ctx.io.now() - started} ms)`);
   let json: unknown;
   if (text) {
     try {

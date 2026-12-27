@@ -9,16 +9,19 @@ on:
   push:
     tags: ['v*.*.*']
 
+# Two jobs. `verify` installs and runs the dependencies' code (type check, tests, build) and holds no
+# publishing credential. `publish` is the only job that can get the OIDC token; it runs no test and
+# no install or lifecycle script (`--ignore-scripts` on both the install and the publish), only the
+# TypeScript compiler, on the commit `verify` passed. The package has no runtime dependency, and
+# nothing in the build needs an install script.
 permissions:
   contents: read
 
 jobs:
-  publish:
+  verify:
     runs-on: ubuntu-latest
-    environment: npm
     permissions:
       contents: read
-      id-token: write # the OIDC token npm exchanges for a short-lived publish credential; this job only
     steps:
       # Actions are pinned to a full commit SHA (a tag can be moved); the comment names the release.
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -41,14 +44,33 @@ jobs:
           }
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
+          node-version: 24
+      - run: npm ci --ignore-scripts
+      - run: npm run typecheck
+      - run: npm run build
+      - run: npm test
+
+  publish:
+    needs: verify
+    runs-on: ubuntu-latest
+    environment: npm
+    permissions:
+      contents: read
+      id-token: write # the OIDC token npm exchanges for a short-lived publish credential; this job only
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
           node-version: 24 # trusted publishing needs Node >= 22.14
           registry-url: https://registry.npmjs.org
       - name: npm new enough for trusted publishing (>= 11.5.1), at an exact version
         run: |
           npm install -g npm@11.21.3
           test "$(npm --version)" = "11.21.3"
-      - run: npm ci
-      - run: npm run typecheck
+      # No install scripts and no tests here: this job can ask for the publishing credential.
+      - run: npm ci --ignore-scripts
       - run: npm run build
-      - run: npm test
-      - run: npm publish --provenance --access public
+      # --ignore-scripts: `prepublishOnly` would only repeat the build above.
+      - run: npm publish --provenance --access public --ignore-scripts

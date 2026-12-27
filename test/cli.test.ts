@@ -59,16 +59,16 @@ describe('nested commands', () => {
     const area = await box.cli('orders', '--help');
     expect(area.code).toBe(0);
     expect(area.stdout).toContain('Usage: amboras orders <resource> <verb>');
-    expect(area.stdout).toMatch(/ {2}orders {3}\(short form: amboras orders <verb>\)\n {4}list {2}get {2}count {2}create {2}update {2}delete {2}cancel/);
+    expect(area.stdout).toMatch(/ {2}orders {3}\(short form: amboras orders <verb>\)\n {4}list {2}get {2}count {2}create\* {2}update\* {2}delete\* {2}cancel\*/);
     expect(area.stdout).toContain('  settings\n');
 
     const resource = await box.cli('orders', 'orders', '--help');
     expect(resource.stdout).toContain('Usage: amboras orders orders <verb>');
-    expect(resource.stdout).toMatch(/cancel {2}write {2}Cancel an order/);
+    expect(resource.stdout).toMatch(/cancel {2}\[write\] {2}Cancel an order/);
     expect((await box.cli('help', 'orders', 'orders')).stdout).toBe(resource.stdout);
 
-    const unavailable = await box.cli('payments', 'payouts', '--help');
-    expect(unavailable.stdout).toContain('Create a payout  (unavailable: owner only)');
+    const unavailable = await box.cli('payments', 'payouts', '--help', '--all');
+    expect(unavailable.stdout).toContain('not available (owner only): Create a payout');
     expect(posts()).toHaveLength(0);
   });
 

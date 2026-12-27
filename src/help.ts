@@ -53,7 +53,10 @@ Flags:
 In CI, skip login and set AMBORAS_TOKEN to an access token.`,
   logout: `Usage: amboras logout
 
-Forget the stored sign-in for this API host and its cached action list.`,
+Sign out of this API host: revoke the tokens at the sign-in server when it
+offers that, then remove the stored sign-in, the client registration, the
+default store and the cached action list. Exits 1, still signed in, when the
+stored sign-in cannot be removed.`,
   whoami: `Usage: amboras whoami [--verbose] [--json]
 
 Show the API host, whether you are signed in, when the access token expires and
@@ -146,20 +149,43 @@ Examples:
 /** Marks an action the connection cannot use. Server text: one line, no control characters. */
 export const flag = (a: Action): string => (a.available ? '' : `  (unavailable${a.reason ? `: ${clean(a.reason)}` : ''})`);
 
-/** Help for `amboras <area>` or `amboras <area> <resource>`: what is below it. */
-export function groupHelp(actions: Action[], prefix: string[]): string {
-  const kids = children(actions, prefix);
+export interface HelpView {
+  /** Also list the actions the API does not offer to this connection. */
+  all?: boolean;
+  /** Terminal width; lines are wrapped (grids) or cut (summaries) to it. */
+  width?: number;
+}
+
+const WRITE_MARK = '*';
+const UNAVAILABLE_MARK = '!';
+const isWrite = (a: Action): boolean => a.mode !== 'read'; // the same rule as the confirmation
+
+const cut = (line: string, width: number): string => (line.length > width ? line.slice(0, Math.max(1, width - 1)) + '…' : line);
+
+/**
+ * Help for `amboras <area>` or `amboras <area> <resource>`: what is below it. Reads only the list
+ * it is given. Actions the API does not offer are counted, and listed only with `all`.
+ */
+export function groupHelp(actions: Action[], prefix: string[], view: HelpView = {}): string {
+  const width = Math.max(40, view.width ?? 80);
   const byName = new Map(actions.map((a) => [a.name, a]));
+  const under = (p: string[]): Action[] => actions.filter((a) => a.name.startsWith(p.join('.') + '.'));
+  const shown = view.all ? actions : actions.filter((a) => a.available);
+  const hidden = under(prefix).length - shown.filter((a) => a.name.startsWith(prefix.join('.') + '.')).length;
+  const kids = children(shown, prefix);
   const cmd = `amboras ${prefix.join(' ')}`;
   const lines: string[] = [];
-  const leaves = kids.filter((k) => byName.has([...prefix, k].join('.')));
-  const groups = kids.filter((k) => children(actions, [...prefix, k]).length > 0);
+  const leaves = kids.filter((k) => byName.has([...prefix, k].join('.'))).map((k) => [k, byName.get([...prefix, k].join('.'))!] as const);
+  const groups = kids.filter((k) => children(shown, [...prefix, k]).length > 0);
+  let writes = false;
+  let unavailable = false;
   if (leaves.length) {
-    const pad = Math.max(...leaves.map((k) => k.length));
+    const pad = Math.max(...leaves.map(([k]) => k.length));
     lines.push(`Usage: ${cmd} <verb> [parameters]`, '', 'Verbs:');
-    for (const k of leaves) {
-      const a = byName.get([...prefix, k].join('.'))!;
-      lines.push(`  ${k.padEnd(pad)}  ${clean(a.mode).padEnd(5)}  ${clean(a.summary)}${flag(a)}`);
+    // One line per verb, the ones that can be run first.
+    for (const [k, a] of [...leaves.filter(([, a]) => a.available), ...leaves.filter(([, a]) => !a.available)]) {
+      const state = a.available ? '' : `not available${a.reason ? ` (${clean(a.reason)})` : ''}: `;
+      lines.push(cut(`  ${k.padEnd(pad)}  ${isWrite(a) ? '[write]' : '[read] '}  ${state}${clean(a.summary)}`, width));
     }
   }
   if (groups.length) {
@@ -169,14 +195,29 @@ export function groupHelp(actions: Action[], prefix: string[]): string {
     for (const g of groups) {
       const short = prefix.length === 1 && g === prefix[0];
       lines.push(`  ${g}${short ? `   (short form: ${cmd} <verb>)` : ''}`);
-      lines.push(columns(children(actions, [...prefix, g]), '    '));
+      const verbs = children(shown, [...prefix, g]).map((v) => {
+        const a = byName.get([...prefix, g, v].join('.'));
+        if (a && isWrite(a)) writes = true;
+        if (a && !a.available) unavailable = true;
+        return v + (a && isWrite(a) ? WRITE_MARK : '') + (a && !a.available ? UNAVAILABLE_MARK : '');
+      });
+      lines.push(columns(verbs, '    ', width));
     }
   }
+  const notes: string[] = [];
+  if (writes) notes.push(`${WRITE_MARK} changes the store`);
+  if (unavailable) notes.push(`${UNAVAILABLE_MARK} not available through the API yet`);
+  if (hidden > 0) notes.push(`${hidden} more ${hidden === 1 ? 'is' : 'are'} not available through the API yet; \`--all\` lists them.`);
+  if (!kids.length) lines.push(`Usage: ${cmd} <verb> [parameters]`);
+  if (notes.length) lines.push('', ...notes);
   lines.push('', `${cmd} ${groups.length ? '<resource> ' : ''}<verb> --help shows an action's parameters.`);
   return lines.join('\n') + '\n';
 }
 
-const title = (key: string): string => key.charAt(0).toUpperCase() + key.slice(1).replace(/_/g, ' ');
+/** Headings the CLI words itself, whatever the key is called in the API's answer. */
+const HEADINGS = table<string>({ not_available_to_ai_apps: 'Not available through the API yet' });
+
+const title = (key: string): string => HEADINGS[key] ?? key.charAt(0).toUpperCase() + key.slice(1).replace(/_/g, ' ');
 
 /** `"title*:string"` → `title  string  (required)`. Anything else is printed as it came. */
 function paramLine(spec: unknown): string {
@@ -196,7 +237,7 @@ export function actionHelp(action: Action | { name: string }, data: unknown): st
   const long = a.name.split('.').join(' ');
   const lines = [`${a.name}${a.mode ? `  [${clean(a.mode)}]` : ''}`];
   if (a.summary) lines.push(clean(a.summary));
-  if (a.available === false) lines.push(`Unavailable${a.reason ? `: ${clean(a.reason)}` : ''}`);
+  if (a.available === false) lines.push(`Not available through the API yet${a.reason ? `: ${clean(a.reason)}` : ''}`);
   lines.push('', `Usage: amboras ${cmd} [parameters]`);
   if (cmd !== long) lines.push(`       amboras ${long} [parameters]`);
   lines.push(`       amboras run ${a.name} [parameters]`);

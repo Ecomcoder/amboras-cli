@@ -1,8 +1,8 @@
-import { CliError, EXIT, notSignedIn, type ApiErrorBody } from './errors.js';
+import { CliError, EXIT, notSignedIn, usage, type ApiErrorBody } from './errors.js';
 import { http, type HttpResponse } from './http.js';
 import type { Ctx } from './context.js';
 import { hostKey } from './paths.js';
-import { loadCredentials, type Credentials, type StorageKind } from './storage.js';
+import { isTokenShape, loadCredentials, type Credentials, type StorageKind } from './storage.js';
 
 const EXPIRY_SKEW_MS = 30_000;
 
@@ -16,12 +16,25 @@ export interface Session {
   creds?: Credentials;
 }
 
-/** The stored sign-in without touching the network (for `whoami`). */
+/**
+ * The stored sign-in without touching the network (for `whoami`). A token is checked here, where
+ * it is read, and the error never repeats its value.
+ */
 export async function peekSession(ctx: Ctx): Promise<Session | undefined> {
   const envToken = ctx.io.env.AMBORAS_TOKEN;
-  if (envToken) return { token: envToken, source: 'env' }; // CI: storage is never touched
+  if (envToken) {
+    if (!isTokenShape(envToken)) {
+      throw usage('AMBORAS_TOKEN is not a token: it must be printable ASCII with no spaces or line breaks', ['Check how the variable is set (a trailing newline or quotes are a common cause).']);
+    }
+    return { token: envToken, source: 'env' }; // CI: storage is never touched
+  }
   const found = await loadCredentials(ctx.io, hostKey(ctx.flags.apiUrl));
-  return found ? { token: found.creds.access_token, source: found.storage, creds: found.creds } : undefined;
+  if (!found) return undefined;
+  const invalid = (what: string): CliError => new CliError(EXIT.USAGE, 'stored_sign_in_invalid', `the stored sign-in ${what}; it was not used`, { hints: ['Run `amboras login`.'] });
+  if (!isTokenShape(found.creds.access_token)) throw invalid('holds a token that is not printable ASCII without spaces');
+  // A sign-in is only ever used for the API base it was made for.
+  if (found.creds.api !== undefined && found.creds.api !== ctx.flags.apiUrl) throw invalid('was made for another API');
+  return { token: found.creds.access_token, source: found.storage, creds: found.creds };
 }
 
 async function currentSession(ctx: Ctx): Promise<Session> {
@@ -89,12 +102,11 @@ function errorBody(res: HttpResponse): ApiErrorBody {
   return { error: { code: `http_${res.status}`, message: snippet && !snippet.startsWith('<') ? snippet : `the API answered HTTP ${res.status}` } };
 }
 
-interface StoreRow {
-  store_id?: string;
-  name?: string;
-  role?: string;
-  access?: string;
-}
+const text = (v: unknown): string | undefined => (typeof v === 'string' ? v : undefined);
+const record = (v: unknown): Record<string, unknown> | undefined => (typeof v === 'object' && v !== null && !Array.isArray(v) ? (v as Record<string, unknown>) : undefined);
+
+/** One OAuth scope token, as it may be pasted into a shell inside double quotes. */
+const SCOPE_TOKEN = /^[A-Za-z0-9._:\/-]{1,128}$/;
 
 /** Turns a non-2xx API answer into the CLI's error: the server's own code and message, plus the exit code. */
 export function apiError(res: HttpResponse): CliError {
@@ -109,16 +121,20 @@ export function apiError(res: HttpResponse): CliError {
     message = Number.isFinite(secs) && secs > 0 ? `rate limited; retry in ${Math.ceil(secs)} s` : 'rate limited; retry later';
   } else if (res.status === 409 && e.code === 'store_required') {
     exit = EXIT.USAGE;
-    const details = (e.details ?? {}) as { stores?: StoreRow[] };
-    const stores = details.stores ?? (e.stores as StoreRow[] | undefined) ?? [];
+    // Everything below is the server's: each level is checked, and an entry of the wrong shape is skipped.
+    const listed = record(e.details)?.stores ?? e.stores;
+    const stores = (Array.isArray(listed) ? listed : []).map(record).filter((s) => s !== undefined && text(s.store_id) !== undefined) as Record<string, unknown>[];
     if (stores.length) {
       hints.push('This connection serves several stores:');
-      for (const s of stores) hints.push(`  ${s.store_id ?? '?'}  ${s.name ?? ''}  (${[s.role, s.access].filter(Boolean).join(', ')})`);
+      for (const s of stores) hints.push(`  ${text(s.store_id)}  ${text(s.name) ?? ''}  (${[text(s.role), text(s.access)].filter(Boolean).join(', ')})`);
     }
     hints.push('Pass --store <id> (or set AMBORAS_STORE, or run `amboras stores use <id>`).');
   } else if (res.status === 403 && e.code === 'insufficient_scope') {
-    const scope = typeof e.scope === 'string' ? e.scope : /scope="([^"]+)"/.exec(res.headers.get('www-authenticate') ?? '')?.[1];
-    hints.push('This connection needs more access.', `Run \`amboras login --scope "${scope ?? '<scope>'}"\`.`);
+    const scope = text(e.scope) ?? /scope="([^"]+)"/.exec(res.headers.get('www-authenticate') ?? '')?.[1];
+    // The scope is the server's and this line is made to be copied into a shell: it is repeated
+    // only when every scope in it is plainly a scope name.
+    const safe = scope !== undefined && scope.split(' ').every((s) => SCOPE_TOKEN.test(s));
+    hints.push('This connection needs more access.', `Run \`amboras login --scope "${safe ? scope : '<scope>'}"\`${safe ? '' : ' with the scopes the action needs'}.`);
   }
   return new CliError(exit, e.code, message, { body, status: res.status, hints });
 }

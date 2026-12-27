@@ -183,6 +183,9 @@ export async function syncList(ctx: Ctx, cached?: ActionList): Promise<{ list: A
  * The list for running things: the disk cache when it was checked within the hour, otherwise one
  * conditional request. Offline or an API error while revalidating: the stale cache plus one stderr
  * line. Nothing cached and nothing reachable: a clear error.
+ *
+ * A list that is past its lifetime and could not be refreshed (or the bundled one) is still used to
+ * find the command, but `ctx.listUnverified` is set: running anything from it then asks first.
  */
 export async function ensureList(ctx: Ctx, opts: { force?: boolean; silent?: boolean } = {}): Promise<ActionList> {
   const cached = await readList(ctx);
@@ -192,12 +195,16 @@ export async function ensureList(ctx: Ctx, opts: { force?: boolean; silent?: boo
   } catch (e) {
     if (!(e instanceof CliError)) throw e;
     if (cached) {
+      // (Not for a refused sign-in: the action call carries the same token and is refused the same way,
+      // and "sign in again" is the error to show, not "confirm".)
+      if (e.exitCode !== EXIT.AUTH && ctx.io.now() - cached.checked_at >= REVALIDATE_AFTER_MS) ctx.listUnverified = true;
       if (!opts.silent) note(ctx, `warning: could not refresh the action list (${e.message}); using the copy cached ${age(ctx.io.now() - cached.fetched_at)} ago`);
       return cached;
     }
     if (e.exitCode === EXIT.NETWORK) {
       const snap = await loadSnapshot(ctx);
       if (snap) {
+        ctx.listUnverified = true;
         note(ctx, `warning: could not fetch the action list (${e.message}); using the list bundled with this version`);
         return snap;
       }

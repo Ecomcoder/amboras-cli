@@ -37,14 +37,17 @@ is no longer possible the CLI says to run `amboras login` again.
 | `amboras login --no-browser` | Print the sign-in URL instead of opening a browser |
 | `amboras login --scope "a b"` | Ask for specific access scopes |
 | `amboras whoami` | API host, signed in or not, token expiry, default store |
-| `amboras logout` | Forget the sign-in and the cached action list |
+| `amboras logout` | Sign out: revoke the tokens when the sign-in server offers that, then remove the stored sign-in, the client registration, the default store and the cached action list of this API. Exits 1, still signed in, if the stored sign-in cannot be removed |
 
-A token is never printed, not even with `--verbose` (the `Authorization` header is masked).
+The CLI does not print a token: `--verbose` masks the `Authorization` header and logs no request or
+response body, a network error shows a fixed text and the system error code (never the runtime's own
+message, which can quote a header), and a token that is not printable ASCII without spaces is
+refused where it is read, with an error that does not repeat it.
 
 ## Use
 
 ```sh
-amboras stores                               # the stores this connection serves
+amboras stores                               # the stores this connection serves, as a table (* = default)
 amboras stores use <store-id>                # save a default store (a UUID; or pass --store / AMBORAS_STORE)
 
 amboras orders list --limit 5                # short form of: amboras orders orders list
@@ -56,6 +59,21 @@ amboras actions --search refund              # find an action
 amboras describe orders.orders.list          # its parameters
 amboras run orders.orders.list -p limit=5    # run by full name
 ```
+
+`amboras stores` prints one line per store, and `stores use` says which store it chose:
+
+```text
+$ amboras stores
+  NAME        STORE ID                              ROLE   ACCESS  STATUS
+* Blue Mugs   0b9e6c1e-2f4a-4d7b-9a3c-5e8f7a6b1c2d  owner  full    active
+  Old shop    7c1d2e3f-4a5b-4c6d-8e9f-0a1b2c3d4e5f  staff  read    locked
+1 store is locked (read-only): over the plan's store limit, or suspended.
+$ amboras stores use 7c1d2e3f-4a5b-4c6d-8e9f-0a1b2c3d4e5f
+Default store set to Old shop (7c1d2e3f-4a5b-4c6d-8e9f-0a1b2c3d4e5f).
+This store is locked: reads work, changes will be refused.
+```
+
+With `--json`, `stores` prints the API's answer unchanged.
 
 ### Parameters
 
@@ -98,9 +116,11 @@ text with or without it.
 
 An action whose mode is anything but exactly `read` asks `Run <name> in <store>? [y/N]` on a
 terminal. Pass `--yes` to skip the question. When stdin is not a terminal and `--yes` is absent, the
-CLI refuses (exit 2) instead of guessing. Read actions never ask. The mode comes from the cached
-action list and no extra request is made to re-check it before running: the server enforces
-permissions, the question is a convenience.
+CLI refuses (exit 2) instead of guessing. `--yes=false` (or `0`, `no`) is "do ask". Read actions do
+not ask, with one exception: when the cached action list is older than its hour and could not be
+refreshed, every action asks (or needs `--yes`), because the list is no longer trusted to say "read".
+The mode comes from the cached action list and no extra request is made to re-check it before
+running: the server enforces permissions, the question is a convenience.
 
 ## CI
 
@@ -152,8 +172,9 @@ every action.
 
 ```sh
 amboras --help                        # built-in commands and the areas
-amboras orders --help                 # an area's resources and verbs
-amboras orders orders --help          # a resource's verbs, with summaries
+amboras orders --help                 # an area's resources and verbs; * marks a verb that changes the store
+amboras orders --help --all           # also what the API does not offer yet, marked !
+amboras orders orders --help          # a resource's verbs: [read] or [write], and a summary
 amboras orders orders list --help     # one action's parameters
 ```
 
@@ -236,16 +257,31 @@ is opened with the system opener (`open`, `xdg-open`, `rundll32`).
 - **Sign-in endpoints are validated against the API origin.** The protected-resource metadata is
   read from the API origin; the sign-in server is the API itself or one that metadata lists; its
   metadata must name the issuer it was fetched for (RFC 8414 §3.3); the authorization, token and
-  registration endpoints must be on that issuer's origin. The stored token endpoint is checked again
-  before every refresh. The local callback accepts only `GET /callback` with this sign-in's `state`.
+  registration endpoints must be on that issuer's origin. Before every refresh the metadata is read
+  and validated again, and the stored sign-in must name the same issuer and token endpoint, or
+  nothing is sent. The local callback accepts only `GET /callback` with this sign-in's `state`; an
+  `iss` in the answer must be that issuer, and is required when the server says it sends one
+  (RFC 9207). The browser is then redirected to a static page, so the code does not stay in its
+  address bar.
 - **Tokens** live in the OS keychain, or in `credentials.json` with mode 0600 inside a 0700 config
-  directory. Only one of the two is ever read for an API origin, and `logout` clears both. Credentials,
-  the client registration and the cache are kept per API origin (scheme + host + port). A token is
-  never printed.
+  directory. Only one of the two is ever read for an API origin. Credentials, the client
+  registration and the cache are kept per API origin (scheme + host + port), and a sign-in is used
+  only for the API it was made for. The CLI does not print a token (see Sign in). `logout` revokes
+  the tokens when the sign-in server advertises a revocation endpoint on its own origin (best effort;
+  a failure is reported in one line), then removes both copies, the client registration, the default
+  store and the cache. If a copy cannot be removed it says where it still is and exits 1 without
+  saying "Signed out".
+- **A stale action list is not trusted.** When the list could not be refreshed and the cached copy
+  is past its hour, every action asks before it runs (or needs `--yes`), whatever mode the cache
+  gives it.
+- **Flags mean what they say.** A boolean flag given a value accepts only `true`, `false`, `1`,
+  `0`, `yes`, `no` and honours it; anything else is a usage error.
 - **Server text is sanitised.** Action names must be `area.resource.verb` in `[a-z0-9_]`; anything
   else in the action list is dropped (one warning with the count). Summaries, error messages, store
-  names and every other server-provided string have control characters and escape sequences removed
-  before they reach the terminal. `--json` output of an action's `data` is the server's value,
+  names and every other server-provided string (the URLs and headers `--verbose` logs included) have
+  control characters, escape sequences, bidi controls and invisible characters removed before they
+  reach the terminal. A scope the server asks for is repeated in a copyable command only when it is
+  plainly a list of scope names. `--json` output of an action's `data` is the server's value,
   byte-exact (JSON escapes control characters).
 - **Completion never evaluates server text.** The completion scripts are static; candidates are read
   as data lines from `amboras __complete`.

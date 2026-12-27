@@ -88,7 +88,7 @@ describe('action list cache', () => {
     await box.cli('actions', 'sync');
     box.clock += 3 * HOUR;
     api.intercept = (q) => (q.path === '/v1/actions' ? { status: 503, body: { error: { code: 'unavailable', message: 'Try again shortly.' } } } : undefined);
-    const r = await box.cli('orders', 'list', '--json');
+    const r = await box.cli('orders', 'list', '--json', '--yes'); // --yes: an out-of-date list is not trusted to say "read"
     expect(r.code).toBe(0);
     expect(JSON.parse(r.stdout).ran).toBe('orders.orders.list');
     expect(r.stderr.trim().split('\n')).toHaveLength(1);
