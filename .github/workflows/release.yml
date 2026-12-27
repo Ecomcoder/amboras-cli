@@ -3,8 +3,9 @@ name: Release
 # Publishes to npm when a version tag is pushed (v1.2.3). Uses npm trusted publishing (OIDC):
 # there is NO npm token secret. One-time setup on npmjs.com: package settings → Trusted Publisher →
 # this repository, this workflow file name (release.yml) and the environment name (npm).
-# One-time setup on GitHub: Settings → Environments → "npm", with required reviewers and
-# "Deployment branches and tags" limited to v*.*.* tags, so a tag alone cannot publish.
+# One-time setup on GitHub: Settings → Environments → "npm", with "Deployment branches and tags"
+# limited to v*.*.* tags. The approval is on npm: this job only STAGES the version, and a maintainer
+# approves the staged version with their second factor before it is installable.
 on:
   push:
     tags: ['v*.*.*']
