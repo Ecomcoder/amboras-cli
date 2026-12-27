@@ -174,8 +174,10 @@ describe('action help cache', () => {
 
 describe('bundled action list', () => {
   it('ships with the package, passes the same validator as a server answer, and holds nothing but the public fields', async () => {
-    const raw = JSON.parse(readFileSync(new URL('../snapshot.json', import.meta.url), 'utf8')) as { store_id: unknown; count: number; actions: Record<string, unknown>[] };
+    const raw = JSON.parse(readFileSync(new URL('../snapshot.json', import.meta.url), 'utf8')) as { cli_version: string; store_id: unknown; count: number; actions: Record<string, unknown>[] };
     expect(raw.store_id).toBeNull();
+    // Made for this release: bump the version and this fails until `node scripts/snapshot.mjs` is run again.
+    expect(raw.cli_version).toBe((JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as { version: string }).version);
     const list = await loadSnapshot();
     expect(list?.snapshot).toBe(true);
     expect(list!.actions.length).toBe(raw.count); // nothing malformed, nothing dropped

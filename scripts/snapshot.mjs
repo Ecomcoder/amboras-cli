@@ -6,7 +6,7 @@
 //
 // The list is the same for every store apart from availability; nothing about the store is kept.
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -30,22 +30,22 @@ try {
     maxBuffer: 64 * 1024 * 1024,
     env: { ...process.env, XDG_CACHE_HOME: scratch },
   });
-  if (r.status !== 0) {
-    console.error(`could not read the action list (exit ${r.status}). Are you signed in? Run \`amboras login\`.`);
-    process.exit(1);
-  }
-  actions = JSON.parse(r.stdout);
+  if (r.status === 0) actions = JSON.parse(r.stdout);
+  else console.error(`could not read the action list (exit ${r.status}). Are you signed in? Run \`amboras login\`.`);
 } finally {
   rmSync(scratch, { recursive: true, force: true });
 }
 
+if (actions === undefined) process.exit(1);
 if (!Array.isArray(actions) || actions.length < 500) {
   console.error(`refusing to write a snapshot of ${Array.isArray(actions) ? actions.length : 'no'} actions`);
   process.exit(1);
 }
 // A public file: only the five public fields, and nothing that looks like an id, an address or a secret.
 const kept = actions.map((a) => ({ name: a.name, tool: a.tool, mode: a.mode, summary: a.summary, available: a.available, ...(a.reason ? { reason: a.reason } : {}) }));
-const text = JSON.stringify({ store_id: null, count: kept.length, actions: kept });
+// `cli_version` ties the file to one release: a test fails when package.json moves on without a fresh snapshot.
+const { version } = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+const text = JSON.stringify({ cli_version: version, store_id: null, count: kept.length, actions: kept });
 const suspicious = [/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i, /[\w.+-]+@[\w-]+\.[a-z]{2,}/i, /https?:\/\//i, /eyJ[A-Za-z0-9_-]{10,}/, /\b(sk|pk|rk|amc)_[A-Za-z0-9_-]{8,}/];
 for (const re of suspicious) {
   const hit = re.exec(text);

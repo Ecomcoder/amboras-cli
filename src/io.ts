@@ -21,8 +21,13 @@ export interface IO {
   stdinIsTTY: boolean;
   /** Notices that nobody asked for (a newer version exists) are printed only when this is true. */
   stderrIsTTY?: boolean;
-  /** The newest released version of this package, from the public npm registry. Absent: never checked. */
-  latestVersion?(signal: AbortSignal): Promise<string | undefined>;
+  /**
+   * Starts the daily version check as a detached process and returns at once (update.ts). Absent:
+   * no check is ever started.
+   */
+  startUpdateCheck?(): void;
+  /** The newest released version of this package, from the public npm registry. Only the check's own process calls it. */
+  latestVersion?(): Promise<string | undefined>;
   /** Reads all of stdin (for `--params-file -`). */
   readStdin(): Promise<string>;
   /** Prints `question` on stderr and reads one line from the terminal. */
@@ -82,10 +87,20 @@ export async function defaultIO(): Promise<IO> {
     stdoutIsTTY: Boolean(process.stdout.isTTY),
     stdinIsTTY: Boolean(process.stdin.isTTY),
     stderrIsTTY: Boolean(process.stderr.isTTY),
-    async latestVersion(signal) {
+    startUpdateCheck() {
+      // Its own process, detached and unwatched: a slow, blocked or failing registry costs the
+      // command nothing, not even at exit.
+      void (async () => {
+        const [{ spawn }, { fileURLToPath }, { UPDATE_CHECK_COMMAND }] = await Promise.all([import('node:child_process'), import('node:url'), import('./update.js')]);
+        const child = spawn(process.execPath, [fileURLToPath(new URL('./cli.js', import.meta.url)), UPDATE_CHECK_COMMAND], { detached: true, stdio: 'ignore', windowsHide: true });
+        child.on('error', () => undefined);
+        child.unref();
+      })().catch(() => undefined);
+    },
+    async latestVersion() {
       const { LATEST_URL } = await import('./update.js');
-      // A public document, no credentials, no redirects, and a ceiling of its own on top of the caller's abort.
-      const res = await fetch(LATEST_URL, { signal: AbortSignal.any([signal, AbortSignal.timeout(3_000)]), redirect: 'error', headers: { accept: 'application/json' } });
+      // A public document: no credentials, no redirects, and a ceiling on the wait.
+      const res = await fetch(LATEST_URL, { signal: AbortSignal.timeout(5_000), redirect: 'error', headers: { accept: 'application/json' } });
       if (!res.ok) return undefined;
       const body = (await res.json()) as { version?: unknown } | null;
       return typeof body?.version === 'string' ? body.version : undefined;

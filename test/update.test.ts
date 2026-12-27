@@ -1,57 +1,61 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync, chmodSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { IO } from '../src/io.js';
 import { run } from '../src/main.js';
-import { isNewer, startUpdateCheck, updatesEnabled, UPDATE_CHECK_EVERY_MS } from '../src/update.js';
+import { isNewer, runUpdateCheck, updateNotice, updatesEnabled, UPDATE_CHECK_EVERY_MS } from '../src/update.js';
 
 const CURRENT = (JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as { version: string }).version;
 const NEXT = CURRENT.replace(/^(\d+)\./, (_, m: string) => `${Number(m) + 1}.`);
 
 let dir: string;
 let clock: number;
-let asked: number;
-let answer: () => Promise<string | undefined>;
+let started: number;
 let stderr: string;
 let stdout: string;
 
+/** A terminal session that touches nothing real: no keychain, no network, an API on a closed local port. */
 const io = (over: Partial<IO> = {}): IO =>
   ({
-    env: { XDG_CACHE_HOME: join(dir, 'cache'), XDG_CONFIG_HOME: join(dir, 'config') },
+    env: { XDG_CACHE_HOME: join(dir, 'cache'), XDG_CONFIG_HOME: join(dir, 'config'), AMBORAS_API_URL: 'http://127.0.0.1:9' },
     out: (t: string) => void (stdout += t),
     err: (t: string) => void (stderr += t),
     stdoutIsTTY: true,
     stdinIsTTY: true,
     stderrIsTTY: true,
-    latestVersion: async () => {
-      asked++;
-      return answer();
-    },
+    startUpdateCheck: () => void started++,
+    keyring: () => undefined,
     now: () => clock,
     platform: 'linux',
     homedir: dir,
     ...over,
   }) as IO;
 
-const statePath = (): string => join(dir, 'cache', 'amboras', 'update-check.json');
-const state = (): { checked_at: number; latest?: string; notified_at?: number } => JSON.parse(readFileSync(statePath(), 'utf8'));
-const seed = (s: unknown): void => {
-  mkdirSync(join(dir, 'cache', 'amboras'), { recursive: true });
-  writeFileSync(statePath(), JSON.stringify(s));
+const cache = (): string => join(dir, 'cache', 'amboras');
+const check = (): { checked_at?: number; notified_at?: number } => JSON.parse(readFileSync(join(cache(), 'update-check.json'), 'utf8'));
+const seed = (file: 'update-check.json' | 'update-latest.json', content: unknown): void => {
+  mkdirSync(cache(), { recursive: true });
+  writeFileSync(join(cache(), file), typeof content === 'string' ? content : JSON.stringify(content));
 };
-/** Lets the background check finish, as a command that does real work would. */
-const settle = (): Promise<void> => new Promise((r) => setTimeout(r, 30));
+/** What the detached child leaves behind when the registry answered `version`. */
+const registrySaid = (version: unknown): void => seed('update-latest.json', { latest: version });
 
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), 'amboras-update-'));
   clock = 1_800_000_000_000;
-  asked = 0;
-  answer = async () => NEXT;
+  started = 0;
   stderr = '';
   stdout = '';
 });
-afterEach(() => rmSync(dir, { recursive: true, force: true }));
+afterEach(() => {
+  try {
+    chmodSync(cache(), 0o700);
+  } catch {
+    // never created
+  }
+  rmSync(dir, { recursive: true, force: true });
+});
 
 describe('isNewer', () => {
   it('compares release versions numerically and ignores everything else', () => {
@@ -59,85 +63,121 @@ describe('isNewer', () => {
     expect(isNewer('1.0.0', '0.99.99')).toBe(true);
     expect(isNewer('0.1.1', '0.1.1')).toBe(false);
     expect(isNewer('0.1.0', '0.1.1')).toBe(false);
-    for (const bad of ['1.0.0-beta.1', 'latest', '', '9.9.9\x1b[31m', '9.9', undefined, 9, null, '9.9.9\nrm -rf']) expect(isNewer(bad, '0.1.0'), String(bad)).toBe(false);
+    for (const bad of ['1.0.0-beta.1', 'latest', '', '9.9.9\x1b[31m', '9.9', undefined, 9, null, '9.9.9\nrm -rf', ['9.9.9']]) expect(isNewer(bad, '0.1.0'), String(bad)).toBe(false);
     expect(isNewer('9.9.9', '0.1.0-dev')).toBe(false); // a dev build is never nagged
   });
 });
 
-describe('when the check runs', () => {
-  it('is off unless stderr is a terminal, and off in CI, by opt-out, and for completion', () => {
-    expect(updatesEnabled(io(), ['stores'])).toBe(true);
-    expect(updatesEnabled(io({ stderrIsTTY: false }), ['stores'])).toBe(false);
-    expect(updatesEnabled(io({ latestVersion: undefined }), ['stores'])).toBe(false);
-    for (const env of [{ CI: 'true' }, { AMBORAS_NO_UPDATE_NOTIFIER: '1' }, { NO_UPDATE_NOTIFIER: 'true' }]) expect(updatesEnabled(io({ env }), ['stores']), JSON.stringify(env)).toBe(false);
-    expect(updatesEnabled(io(), ['__complete', 'st'])).toBe(false);
-    expect(updatesEnabled(io(), ['completion', 'zsh'])).toBe(false);
+describe('whether a run may check and notify', () => {
+  const on = { json: false, quiet: false, command: 'stores' };
+  it('only for a person at a terminal: not with --json or --quiet, in CI, by opt-out, or for completion', () => {
+    expect(updatesEnabled(io(), on)).toBe(true);
+    expect(updatesEnabled(io({ stderrIsTTY: false }), on)).toBe(false);
+    expect(updatesEnabled(io({ startUpdateCheck: undefined }), on)).toBe(false);
+    expect(updatesEnabled(io(), { ...on, json: true })).toBe(false);
+    expect(updatesEnabled(io(), { ...on, quiet: true })).toBe(false);
+    expect(updatesEnabled(io(), { ...on, command: 'completion' })).toBe(false);
+    for (const env of [{ CI: 'true' }, { AMBORAS_NO_UPDATE_NOTIFIER: '1' }, { NO_UPDATE_NOTIFIER: 'true' }]) expect(updatesEnabled(io({ env }), on), JSON.stringify(env)).toBe(false);
+  });
+});
+
+describe('the daily check', () => {
+  it('is started at most once a day, counted from when it started, whatever came of it', async () => {
+    expect(await updateNotice(io(), CURRENT, true)).toBeUndefined(); // nothing known yet
+    expect(started).toBe(1);
+    expect(check().checked_at).toBe(clock);
+
+    // The child never answered (offline). The next commands do not start another one today.
+    for (let i = 0; i < 5; i++) {
+      clock += 60_000;
+      await updateNotice(io(), CURRENT, true);
+    }
+    expect(started).toBe(1);
+
+    clock += UPDATE_CHECK_EVERY_MS;
+    await updateNotice(io(), CURRENT, true);
+    expect(started).toBe(2);
   });
 
-  it('asks the registry once a day, and tells the user once a day', async () => {
-    const first = startUpdateCheck(io(), CURRENT, ['stores'])!;
-    await settle();
-    expect(await first.finish()).toContain(`${CURRENT} → ${NEXT}`);
-    expect(asked).toBe(1);
-    expect(state()).toMatchObject({ checked_at: clock, latest: NEXT, notified_at: clock });
-
-    clock += 60_000; // a minute later: no request, no second notice
-    const second = startUpdateCheck(io(), CURRENT, ['stores'])!;
-    await settle();
-    expect(await second.finish()).toBeUndefined();
-    expect(asked).toBe(1);
-
-    clock += UPDATE_CHECK_EVERY_MS; // the next day: both again
-    const third = startUpdateCheck(io(), CURRENT, ['stores'])!;
-    await settle();
-    expect(await third.finish()).toContain('npm install -g @amboras-dev/cli');
-    expect(asked).toBe(2);
+  it('a failed command starts the check too, but prints nothing and does not use up the notice', async () => {
+    registrySaid(NEXT);
+    expect(await updateNotice(io(), CURRENT, false)).toBeUndefined();
+    expect(started).toBe(1);
+    expect(check().notified_at).toBeUndefined();
+    expect(await updateNotice(io(), CURRENT, true)).toContain(`${CURRENT} → ${NEXT}`);
   });
 
-  it('says nothing when this is the newest version, or the registry answers nonsense', async () => {
-    for (const v of [CURRENT, '0.0.1', 'not-a-version', undefined, `${NEXT}\x1b]0;x\x07`]) {
+  it('tells the user once a day', async () => {
+    registrySaid(NEXT);
+    const first = await updateNotice(io(), CURRENT, true);
+    expect(first).toContain(`A new version of amboras is available: ${CURRENT} → ${NEXT}`);
+    expect(first).toContain('npm install -g @amboras-dev/cli');
+    expect(check()).toEqual({ checked_at: clock, notified_at: clock });
+
+    clock += 60_000;
+    expect(await updateNotice(io(), CURRENT, true)).toBeUndefined();
+    clock += UPDATE_CHECK_EVERY_MS;
+    expect(await updateNotice(io(), CURRENT, true)).toContain(NEXT);
+  });
+
+  it('says nothing when this is the newest version, or the files hold nonsense', async () => {
+    for (const latest of [CURRENT, '0.0.1', 'not-a-version', undefined, `${NEXT}\x1b]0;x\x07`, `${NEXT}\nrm -rf ~`, [NEXT], { v: NEXT }]) {
       rmSync(join(dir, 'cache'), { recursive: true, force: true });
-      answer = async () => v;
-      const check = startUpdateCheck(io(), CURRENT, ['stores'])!;
-      await settle();
-      expect(await check.finish(), String(v)).toBeUndefined();
+      registrySaid(latest);
+      expect(await updateNotice(io(), CURRENT, true), JSON.stringify(latest)).toBeUndefined();
+    }
+    for (const junk of ['junk', '[]', 'null', '{"latest":']) {
+      rmSync(join(dir, 'cache'), { recursive: true, force: true });
+      seed('update-latest.json', junk);
+      seed('update-check.json', junk);
+      expect(await updateNotice(io(), CURRENT, true), junk).toBeUndefined();
     }
   });
 
-  it('never delays or fails the command: a slow or broken registry is dropped', async () => {
-    let aborted = false;
-    const slow = io({
-      latestVersion: (signal: AbortSignal) =>
-        new Promise((_, reject) => signal.addEventListener('abort', () => ((aborted = true), reject(new Error('aborted'))))),
-    });
-    const check = startUpdateCheck(slow, CURRENT, ['stores'])!;
-    await settle(); // the request is in flight when the command finishes
-    const started = Date.now();
-    expect(await check.finish()).toBeUndefined();
-    expect(Date.now() - started).toBeLessThan(200);
-    expect(aborted).toBe(true);
-
-    answer = async () => {
-      throw new Error('offline');
-    };
-    const broken = startUpdateCheck(io(), CURRENT, ['stores'])!;
-    await settle();
-    expect(await broken.finish()).toBeUndefined();
+  it('a clock that was wrong does not silence it for good', async () => {
+    registrySaid(NEXT);
+    seed('update-check.json', { checked_at: clock + 10 * UPDATE_CHECK_EVERY_MS, notified_at: clock + 10 * UPDATE_CHECK_EVERY_MS });
+    expect(await updateNotice(io(), CURRENT, true)).toContain(NEXT);
+    expect(started).toBe(1);
   });
 
-  it('ignores a state file that was tampered with', async () => {
-    for (const s of [{ checked_at: clock, latest: '9.9.9\x1b[2J' }, { checked_at: 'x', latest: '9.9.9' }, { checked_at: clock, latest: ['9.9.9'] }, 'junk']) {
-      seed(s);
-      answer = async () => undefined;
-      const check = startUpdateCheck(io(), CURRENT, ['stores'])!;
-      await settle();
-      expect((await check.finish()) ?? '', JSON.stringify(s)).not.toMatch(/\x1b|9\.9\.9/);
+  it('starts no check when it cannot record that it did (a cache that cannot be written)', async () => {
+    mkdirSync(cache(), { recursive: true });
+    const blocked = io();
+    // The state file's place is taken by a directory: the write fails, whatever the permissions.
+    mkdirSync(join(cache(), 'update-check.json'));
+    expect(await updateNotice(blocked, CURRENT, true)).toBeUndefined();
+    expect(started).toBe(0);
+  });
+});
+
+describe('the detached child', () => {
+  it('writes what the registry said, and only a release version', async () => {
+    await runUpdateCheck(io({ latestVersion: async () => NEXT }));
+    expect(JSON.parse(readFileSync(join(cache(), 'update-latest.json'), 'utf8'))).toEqual({ latest: NEXT });
+    for (const bad of ['1.0.0-rc.1', `${NEXT}\x1b[2J`, undefined]) {
+      rmSync(join(dir, 'cache'), { recursive: true, force: true });
+      await runUpdateCheck(io({ latestVersion: async () => bad }));
+      expect(existsSync(join(cache(), 'update-latest.json')), String(bad)).toBe(false);
     }
+  });
+
+  it('never throws and prints nothing, offline or not', async () => {
+    await runUpdateCheck(
+      io({
+        latestVersion: async () => {
+          throw new Error('offline');
+        },
+      }),
+    );
+    expect(await run(['__update-check'], io({ latestVersion: async () => NEXT }))).toBe(0);
+    expect(stdout + stderr).toBe('');
+    expect(started).toBe(0); // the child never starts a check of its own
   });
 });
 
 describe('in the program', () => {
-  beforeEach(() => seed({ checked_at: clock, latest: NEXT }));
+  beforeEach(() => registrySaid(NEXT));
 
   it('prints the notice on stderr after the output, and stdout stays clean', async () => {
     expect(await run(['--version'], io())).toBe(0);
@@ -145,19 +185,31 @@ describe('in the program', () => {
     expect(stderr).toContain(`A new version of amboras is available: ${CURRENT} → ${NEXT}`);
   });
 
-  it('prints nothing with --json or --quiet, when stderr is not a terminal, or for completion', async () => {
+  it('with --json or --quiet, off a terminal, or for completion: no check, no notice, and the notice is not used up', async () => {
     for (const [args, over] of [
       [['--version', '--json'], {}],
       [['--version', '--quiet'], {}],
       [['--version'], { stderrIsTTY: false }],
       [['completion', 'zsh'], {}],
+      [['--no-color', 'completion', 'zsh'], {}],
       [['__complete', 'st'], {}],
     ] as [string[], Partial<IO>][]) {
       stderr = '';
-      seed({ checked_at: clock, latest: NEXT });
       await run(args, io(over));
       expect(stderr, args.join(' ')).not.toContain('new version');
+      expect(started, args.join(' ')).toBe(0);
+      expect(existsSync(join(cache(), 'update-check.json')), args.join(' ')).toBe(false);
     }
+    await run(['--version'], io()); // the next plain command still gets it
+    expect(stderr).toContain('new version');
+  });
+
+  it('after a command that failed, the error is the last thing printed', async () => {
+    expect(await run(['logn'], io())).toBe(2);
+    expect(stderr).toContain('code: usage');
+    expect(stderr).not.toContain('new version');
+    expect(await run(['--quiet', '--timeout', 'x', 'whoami'], io())).toBe(2); // a flag error: --quiet was asked for, and is honoured
+    expect(stderr).not.toContain('new version');
   });
 
   it('with --json, an error document is still the last line of stderr', async () => {

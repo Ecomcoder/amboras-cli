@@ -248,14 +248,16 @@ The list is cached on disk, per API origin (scheme, host and port) and store, wi
 **Bundled action list.** Each release ships `snapshot.json`, the action list at release time, so
 `--help` and tab completion work straight after install, before the first sign-in (help says
 "bundled list" while it is in use). It is never used to run an action: the first sign-in fetches the
-server's list, which replaces it. A maintainer refreshes it before tagging a release with
-`npm run build && node scripts/snapshot.mjs --store <store id>`.
+server's list, which replaces it. A maintainer refreshes it for each release, after bumping the
+version, with `npm run build && node scripts/snapshot.mjs --store <store id>`; a test fails while
+the file was made for another version.
 
-**New-version notice.** On a terminal, at most once a day, the CLI asks the public npm registry for
-the newest version and, when there is one, prints two lines on stderr after the command's output.
-The check runs beside the command and is dropped if the command finishes first, so it never adds a
-wait. Nothing about you or the command is sent. It is off when stderr is not a terminal, in CI, with
-`--json` or `--quiet`, and when `AMBORAS_NO_UPDATE_NOTIFIER=1` (or `NO_UPDATE_NOTIFIER=1`) is set.
+**New-version notice.** On a terminal, at most once a day, the CLI starts a separate background
+process that asks the public npm registry for the newest version; the command itself never waits for
+it. When a newer version is known, two lines are printed on stderr after a command that succeeded, at
+most once a day. Nothing about you or the command is sent. No check is started and nothing is printed
+when stderr is not a terminal, in CI, with `--json` or `--quiet`, for `completion`, or when
+`AMBORAS_NO_UPDATE_NOTIFIER=1` (or `NO_UPDATE_NOTIFIER=1`) is set.
 
 ## Shell completion
 

@@ -4,21 +4,30 @@ import { cacheDir } from './paths.js';
 import { readJson, writeJson } from './storage.js';
 
 /**
- * "A newer version exists", the way `gh` and npm's update-notifier do it: at most one registry
- * request a day, never when output is not a terminal or in CI, never delaying the command, and the
- * notice goes to stderr after the command's own output. Nothing about the user or the command is
- * sent: the request is a plain GET of the package's public `latest` document.
+ * "A newer version exists", the way npm's update-notifier does it:
+ *
+ *  - the command never talks to the registry. When a check is due it starts a detached child
+ *    (`amboras __update-check`) and goes on; nothing the child does can delay or fail the command;
+ *  - at most one check a day, counted from when it was STARTED, so an offline machine does not retry
+ *    on every command;
+ *  - the notice is two lines on stderr after a command that succeeded, at most once a day, and only
+ *    when a person is there to read it: stderr is a terminal, no --json, no --quiet, not CI.
+ *
+ * Nothing about the user or the command is sent: the request is a plain GET of the package's public
+ * `latest` document. Two files, one writer each, so the command and the child never overwrite each
+ * other: `update-check.json` (the command: when it last started a check, when it last told the user)
+ * and `update-latest.json` (the child: what the registry said).
  */
 export const UPDATE_CHECK_EVERY_MS = 24 * 60 * 60_000;
 export const LATEST_URL = 'https://registry.npmjs.org/@amboras-dev/cli/latest';
 export const INSTALL_COMMAND = 'npm install -g @amboras-dev/cli';
+export const UPDATE_CHECK_COMMAND = '__update-check';
 
-/** Release versions only (`1.2.3`). Anything else from the registry or the state file is ignored. */
+/** Release versions only (`1.2.3`). Anything else from the registry or a state file is ignored. */
 const RELEASE = /^(\d{1,6})\.(\d{1,6})\.(\d{1,6})$/;
 
-interface UpdateState {
-  checked_at: number;
-  latest?: string;
+interface CheckState {
+  checked_at?: number;
   notified_at?: number;
 }
 
@@ -34,55 +43,58 @@ export function isNewer(candidate: unknown, current: string): candidate is strin
 
 const OFF = /^(1|true|yes)$/i;
 
-/** Whether this run may check and notify at all. */
-export function updatesEnabled(io: IO, argv: string[]): boolean {
-  if (!io.stderrIsTTY || !io.latestVersion) return false;
+/** Whether this run may start a check and print a notice. Decided once the flags are known. */
+export function updatesEnabled(io: IO, opts: { json: boolean; quiet: boolean; command: string | undefined }): boolean {
+  if (!io.stderrIsTTY || !io.startUpdateCheck) return false;
+  if (opts.json || opts.quiet) return false;
   if (io.env.CI || OFF.test(io.env.AMBORAS_NO_UPDATE_NOTIFIER ?? '') || OFF.test(io.env.NO_UPDATE_NOTIFIER ?? '')) return false;
-  // Completion output is read by a shell, and its script is `eval`ed: neither may carry a notice.
-  return argv[0] !== '__complete' && argv[0] !== 'completion';
+  // A completion script is `eval`ed by the shell: nothing unasked for goes near it.
+  return opts.command !== 'completion';
 }
 
-const statePath = (io: IO): string => join(cacheDir(io), 'update-check.json');
+const checkPath = (io: IO): string => join(cacheDir(io), 'update-check.json');
+const latestPath = (io: IO): string => join(cacheDir(io), 'update-latest.json');
 
-async function readState(io: IO): Promise<UpdateState | undefined> {
-  const s = await readJson<UpdateState>(statePath(io));
-  return s && typeof s === 'object' && typeof s.checked_at === 'number' ? s : undefined;
+const time = (v: unknown): number | undefined => (typeof v === 'number' && Number.isFinite(v) ? v : undefined);
+/** Within the last day. A time in the future (a clock that was wrong) does not count. */
+const recent = (io: IO, at: number | undefined): boolean => at !== undefined && at <= io.now() && io.now() - at < UPDATE_CHECK_EVERY_MS;
+
+async function readCheck(io: IO): Promise<CheckState> {
+  const s = await readJson<CheckState>(checkPath(io));
+  return s && typeof s === 'object' ? { checked_at: time(s.checked_at), notified_at: time(s.notified_at) } : {};
 }
 
-export interface UpdateCheck {
-  /** Stops a check still in flight and returns the line to print, if one is due. Never throws. */
-  finish(): Promise<string | undefined>;
+/**
+ * Called once per command, after it ran. Starts the daily check when one is due, and returns the
+ * notice to print when there is one and `succeeded` (an error stays the last thing on the screen).
+ * Never throws and never waits for the network.
+ */
+export async function updateNotice(io: IO, current: string, succeeded: boolean): Promise<string | undefined> {
+  try {
+    let state = await readCheck(io);
+    if (!recent(io, state.checked_at)) {
+      // Recorded BEFORE the child starts: a check that fails, or a cache that the child cannot
+      // write, is still not repeated until tomorrow. If this write fails, no check is started.
+      state = { ...state, checked_at: io.now() };
+      await writeJson(checkPath(io), state);
+      io.startUpdateCheck?.();
+    }
+    if (!succeeded || recent(io, state.notified_at)) return undefined;
+    const latest = (await readJson<{ latest?: unknown }>(latestPath(io)))?.latest;
+    if (!isNewer(latest, current)) return undefined;
+    await writeJson(checkPath(io), { ...state, notified_at: io.now() } satisfies CheckState);
+    return `\nA new version of amboras is available: ${current} → ${latest}\nUpdate with: ${INSTALL_COMMAND}\n`;
+  } catch {
+    return undefined;
+  }
 }
 
-/** Starts the daily check in the background (when one is due) and returns the handle to end it. */
-export function startUpdateCheck(io: IO, current: string, argv: string[]): UpdateCheck | undefined {
-  if (!updatesEnabled(io, argv)) return undefined;
-  const abort = new AbortController();
-  const refreshed = (async (): Promise<void> => {
-    const state = await readState(io);
-    if (state && io.now() - state.checked_at < UPDATE_CHECK_EVERY_MS && state.checked_at <= io.now()) return;
-    const latest = await io.latestVersion!(abort.signal);
-    await writeJson(statePath(io), {
-      checked_at: io.now(),
-      ...(typeof latest === 'string' && RELEASE.test(latest) ? { latest } : {}),
-      ...(state?.notified_at !== undefined ? { notified_at: state.notified_at } : {}),
-    } satisfies UpdateState);
-  })().catch(() => undefined); // offline, a registry error, a read-only cache: no notice, no noise
-
-  return {
-    async finish() {
-      try {
-        // The command is done. A check still running is dropped, so it never costs the user time.
-        const done = await Promise.race([refreshed.then(() => true), new Promise<false>((r) => setImmediate(() => r(false)))]);
-        if (!done) abort.abort();
-        const state = await readState(io);
-        if (!state || !isNewer(state.latest, current)) return undefined;
-        if (state.notified_at !== undefined && io.now() - state.notified_at < UPDATE_CHECK_EVERY_MS && state.notified_at <= io.now()) return undefined;
-        await writeJson(statePath(io), { ...state, notified_at: io.now() } satisfies UpdateState);
-        return `\nA new version of amboras is available: ${current} → ${state.latest}\nUpdate with: ${INSTALL_COMMAND}\n`;
-      } catch {
-        return undefined;
-      }
-    },
-  };
+/** The detached child (`amboras __update-check`): one request, one file, no output. */
+export async function runUpdateCheck(io: IO): Promise<void> {
+  try {
+    const latest = await io.latestVersion?.();
+    if (typeof latest === 'string' && RELEASE.test(latest)) await writeJson(latestPath(io), { latest });
+  } catch {
+    // offline, a registry error, a cache that cannot be written: tomorrow's check tries again
+  }
 }

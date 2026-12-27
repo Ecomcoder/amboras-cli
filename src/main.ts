@@ -278,19 +278,24 @@ const block = (message: string): string => clean(message, { multiline: true }).r
 /** Runs the CLI. Returns the exit code; never calls process.exit, so tests can run it in-process. */
 export async function run(argv: string[], io: IO): Promise<number> {
   // Until the flags are parsed: was JSON asked for? (An error in the flags themselves is printed that way too.)
-  let quiet = false;
-  let update: { finish(): Promise<string | undefined> } | undefined;
+  // Set once the flags are known and this run may tell the user about a newer version (update.ts).
+  let notify = false;
+  let code: number | undefined;
   let json = argv.some((a, i) => /^--json(=(true|1|yes))?$/i.test(a) || /^(--output|-o)=json$/i.test(a) || ((a === '--output' || a === '-o') && argv[i + 1]?.toLowerCase() === 'json'));
   try {
     await (await import('./storage.js')).tightenDirs(io);
     if (argv[0] === '__complete') return await completeCommand(argv.slice(1), io);
-    // Only a terminal session pays for this import; it runs beside the command and never delays it.
-    if (io.stderrIsTTY && io.latestVersion) update = (await import('./update.js')).startUpdateCheck(io, await version(), argv);
+    if (argv[0] === '__update-check') {
+      await (await import('./update.js')).runUpdateCheck(io); // the detached daily check: no output, always 0
+      return EXIT.OK;
+    }
     const parsed = parse(argv);
     const flags = await buildFlags(io, parsed.values, { lenient: parsed.help || (parsed.values.version === true && !parsed.command) });
     json = flags.json;
-    quiet = flags.quiet;
-    return await dispatch({ io, flags }, parsed);
+    // Only a terminal session pays for the import.
+    notify = Boolean(io.stderrIsTTY && io.startUpdateCheck) && (await import('./update.js')).updatesEnabled(io, { json: flags.json, quiet: flags.quiet, command: parsed.command });
+    code = await dispatch({ io, flags }, parsed);
+    return code;
   } catch (e) {
     if (e instanceof CliError) {
       // The message, code and hints may quote the server (API errors, store names, OAuth `error` /
@@ -305,9 +310,12 @@ export async function run(argv: string[], io: IO): Promise<number> {
     else io.err(`error: ${block(message)}\ncode: internal\n`);
     return EXIT.ACTION_FAILED;
   } finally {
-    // After everything else, and never with --json or --quiet: with --json the error document is the last line of stderr.
-    const notice = await update?.finish();
-    if (notice && !json && !quiet) io.err(notice);
+    // After everything else. A failed command starts the check too, but only a successful one
+    // prints the notice: an error stays the last thing on the screen.
+    if (notify) {
+      const notice = await (await import('./update.js')).updateNotice(io, await version(), code === EXIT.OK);
+      if (notice) io.err(notice);
+    }
   }
 }
 
@@ -435,7 +443,7 @@ async function showActionHelp(ctx: Ctx, action: Action | { name: string }, list:
       data = await fetchHelp(ctx, action.name, list, strict ? undefined : Math.min(ctx.flags.timeoutMs, 10_000));
     } catch (e) {
       if (strict || !(e instanceof CliError)) throw e;
-      note(ctx, `note: could not fetch this action's parameters (${e.message}); showing the cached summary`);
+      note(ctx, `note: could not fetch this action's parameters (${e.message}); showing the summary from the ${list?.snapshot ? 'bundled' : 'cached'} list`);
     }
   }
   if (ctx.flags.json) printJson(ctx, data ?? action);
@@ -446,13 +454,18 @@ async function showActionHelp(ctx: Ctx, action: Action | { name: string }, list:
 async function dynamicRun(ctx: Ctx, words: string[], ops: ParamOp[]): Promise<number> {
   // A typo of a built-in command should say so, not "not signed in" or a network error.
   const offline = await readListForHelp(ctx);
+  // The list bundled with the release is not this machine's cache: the server may have gained an
+  // area since, so it never decides "unknown command" without asking.
+  const cached = offline && !offline.snapshot ? offline : undefined;
   const nearBuiltIn = suggest(words[0]!, Object.keys(CORE_COMMANDS)).length > 0;
-  if (offline && nearBuiltIn && !children(offline.actions, []).includes(words[0]!)) throw unknownCommand(words, offline);
+  if (cached && nearBuiltIn && !children(cached.actions, []).includes(words[0]!)) throw unknownCommand(words, cached);
   let list: ActionList;
   try {
     list = await listForRun(ctx);
   } catch (e) {
-    if (!offline && nearBuiltIn && e instanceof CliError && (e.exitCode === EXIT.AUTH || e.exitCode === EXIT.NETWORK)) throw unknownCommand(words, undefined);
+    if (!cached && nearBuiltIn && e instanceof CliError && (e.exitCode === EXIT.AUTH || e.exitCode === EXIT.NETWORK) && !(offline && children(offline.actions, []).includes(words[0]!))) {
+      throw unknownCommand(words, offline);
+    }
     throw e;
   }
   let r = resolve(list.actions, words);
